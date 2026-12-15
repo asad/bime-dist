@@ -23,13 +23,52 @@
     function write(mol) {
         if (!mol || mol.atoms.length === 0) return '';
 
+        // A drawn atom or bond (not read from SMARTS) has no query fields:
+        // it is written from what it is, with ring aromaticity perceived so
+        // a Kekule benzene still matches aromatic targets.
+        drawnAromatic = null;
+        drawnMol = mol;
+        for (var a = 0; a < mol.atoms.length; a++) {
+            if (isDrawnAtom(mol.atoms[a])) {
+                drawnAromatic = (typeof Molecule !== 'undefined' && Molecule.perceiveAromaticity)
+                    ? (Molecule.perceiveAromaticity(mol) || {}) : {};
+                break;
+            }
+        }
+
         // Multi-component
         var components = mol.getComponents();
         var parts = [];
         for (var i = 0; i < components.length; i++) {
             parts.push(writeComponent(mol, components[i]));
         }
+        drawnAromatic = null;
+        drawnMol = null;
         return parts.join('.');
+    }
+
+    // The molecule being written and its aromatic atom ids, for drawn atoms.
+    var drawnAromatic = null;
+    var drawnMol = null;
+
+    function isDrawnAtom(atom) {
+        return !atom.isQuery && (!atom.queryConstraints || atom.queryConstraints.length === 0);
+    }
+
+    function drawnIsAromatic(atom) {
+        return !!(atom.aromatic || (drawnAromatic && drawnAromatic[atom.id]));
+    }
+
+    // The query a drawn atom stands for: its element, aromatic or not,
+    // and its charge and isotope when it has them.
+    function drawnConstraints(atom) {
+        var num = Molecule.ATOMIC_NUMBERS[atom.symbol];
+        if (!num) return [];
+        var list = [{ type: 'atomicNum', values: [num], negate: false }];
+        list.push({ type: drawnIsAromatic(atom) ? 'aromatic' : 'aliphatic', value: true });
+        if (atom.isotope > 0) list.push({ type: 'isotope', value: atom.isotope });
+        if (atom.charge) list.push({ type: 'charge', value: atom.charge });
+        return list;
     }
 
     // -----------------------------------------------------------------------
@@ -130,15 +169,20 @@
 
     function atomToSmarts(atom) {
         var constraints = atom.queryConstraints;
+        var aromatic = atom.aromatic;
+        if (isDrawnAtom(atom)) {
+            constraints = drawnConstraints(atom);
+            aromatic = drawnIsAromatic(atom);
+        }
         if (!constraints || constraints.length === 0) {
             // No constraints: wildcard
-            return '[*]';
+            return atom.mapNumber > 0 ? '[*:' + atom.mapNumber + ']' : '[*]';
         }
 
         // Check if this is a simple element with no extra constraints
-        if (canWriteUnbracketed(atom, constraints)) {
+        if (canWriteUnbracketed(atom, constraints, aromatic)) {
             var sym = atom.symbol;
-            if (atom.aromatic) return sym.toLowerCase();
+            if (aromatic) return sym.toLowerCase();
             return sym;
         }
 
@@ -171,7 +215,7 @@
     /**
      * Check if an atom can be written without brackets (simple organic atom).
      */
-    function canWriteUnbracketed(atom, constraints) {
+    function canWriteUnbracketed(atom, constraints, aromatic) {
         if (atom.mapNumber > 0) return false;
         // FIX: any isotope constraint forces brackets — `13c` is not legal SMARTS.
         if (atom.isotope > 0) return false;
@@ -203,7 +247,7 @@
         var sym = SmartsParser.SYMBOL_FOR_NUM[elementNum];
         if (!sym) return false;
 
-        if (atom.aromatic) {
+        if (aromatic) {
             return !!aromaticOrganic[sym];
         }
         return !!organicSymbols[sym];
@@ -295,6 +339,16 @@
     // -----------------------------------------------------------------------
 
     function bondToSmarts(bond) {
+        if (bond.queryType === undefined && !bond.isQuery) {
+            // A drawn bond: '=' and '#' as drawn; a single bond, or any bond
+            // inside an aromatic ring, is left bare (single or aromatic).
+            var a1 = drawnMol && drawnMol.getAtom(bond.atom1);
+            var a2 = drawnMol && drawnMol.getAtom(bond.atom2);
+            if (a1 && a2 && drawnIsAromatic(a1) && drawnIsAromatic(a2)) return '';
+            if (bond.type === 2) return '=';
+            if (bond.type === 3) return '#';
+            return '';
+        }
         var qt = bond.queryType || 'default';
         switch (qt) {
             case 'any':           return '~';

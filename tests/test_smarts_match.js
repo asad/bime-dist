@@ -18,6 +18,17 @@ function nMatches(targetSmi, smarts) {
     return SmartsMatch.match(P(targetSmi), Q(smarts)).length;
 }
 
+test('bounded SMARTS distinguishes an exact fit from omitted matches', function() {
+    var query = Q('[#6]');
+    var exact = SmartsMatch.matchWithStatus(P('CC'), query, 2);
+    assert.strictEqual(exact.truncated, false);
+    assert.strictEqual(exact.mappings.length, 2);
+    var target = P('CCC');
+    var partial = SmartsMatch.matchWithStatus(target, query, 2);
+    assert.strictEqual(partial.truncated, true);
+    assert.deepStrictEqual(partial.mappings, SmartsMatch.match(target, query).slice(0, 2));
+});
+
 // --- Element / wildcard ---
 test('[#6] on benzene → 6 matches', function() {
     assert.strictEqual(nMatches('c1ccccc1', '[#6]'), 6);
@@ -83,18 +94,30 @@ test('[R] on ethane CC → 0 matches (no ring atoms)', function() {
 });
 
 // --- Recursive SMARTS ---
-// Pins the current BIME v1.x policy: the recursive matcher reports exactly
-// one match for [$(*~[#7])] on pyridine. Fully expanded recursive matching
-// would report 2 — the two ring carbons ortho to N — but BIME's recursive
-// SMARTS engine collapses symmetric matches today; this test locks the
-// count so regressions surface.
-test('[$(*~[#7])] on pyridine → 1 match (BIME recursive SMARTS policy)', function() {
-    assert.strictEqual(nMatches('c1ccncc1', '[$(*~[#7])]'), 1);
+// [$(*~[#7])] is any atom bonded to a nitrogen: in pyridine, the two ring
+// carbons beside N. (Before the bare '*' atom was read, the pattern lost
+// its first atom and gave 1.)
+test('[$(*~[#7])] on pyridine → 2 matches (the carbons beside N)', function() {
+    assert.strictEqual(nMatches('c1ccncc1', '[$(*~[#7])]'), 2);
+});
+
+test('bare *, a and A read as wildcard atoms', function() {
+    assert.strictEqual(nMatches('CC(=O)O', '*C(*)=O'), 2);
+    assert.strictEqual(nMatches('c1ccccc1', 'a1aaaaa1'), 12);
+    assert.strictEqual(nMatches('CC=O', 'A=O'), 1);
 });
 
 // --- More coverage ---
 test('[+1] on [NH4+] → 1 match', function() {
     assert.strictEqual(nMatches('[NH4+]', '[+1]'), 1);
+});
+
+test('ring predicates use independent cycles and include macrocycles', function() {
+    var macro = 'C1' + 'C'.repeat(21) + '1';
+    assert.strictEqual(nMatches(macro, '[R]'), 22);
+    assert.strictEqual(nMatches(macro, '[r22]'), 22);
+    assert.strictEqual(nMatches('C1CC2CCC1C2', '[R2]'), 3);
+    assert.strictEqual(nMatches('c1ccc2ccccc2c1', '[R2]'), 2);
 });
 
 test('[r6] on naphthalene → 10 matches', function() {
@@ -129,6 +152,20 @@ test('[*:] (empty map number) produces a parse error — regression for v1.1.3 f
     });
     assert.ok(hasMapError, 'Expected an error mentioning "map" for [*:], got: ' +
         JSON.stringify(errs));
+});
+
+// --- SMARTS written from a drawn molecule ---
+// A drawn molecule has no query fields: its SMARTS is its own atoms and
+// bonds (aromatic rings perceived), so the pattern finds the molecule.
+shim.require_editor('SmartsWriter');
+[['C1=CC=CC=C1', 'c1ccccc1'], ['CC=O', 'CC=O'], ['C#N', 'C#N'],
+ ['[NH4+]', '[#7;A;+1]'], ['[CH3:1][OH:2]', '[#6;A:1][#8;A:2]']].forEach(function(c) {
+    test('drawn ' + c[0] + ' is written as SMARTS ' + c[1] + ' and finds itself', function() {
+        var drawn = SmilesParser.parse(c[0]);
+        var smarts = SmartsWriter.write(drawn);
+        assert.strictEqual(smarts, c[1]);
+        assert.ok(nMatches(c[0], smarts) > 0);
+    });
 });
 
 module.exports = runner.summary;

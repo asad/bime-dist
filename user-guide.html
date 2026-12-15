@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'">
 <title>BIME — User Guide</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="css/style.css?v=3.0.3">
+<link rel="stylesheet" href="css/style.css?v=3.0.4">
 <style>
 .ug-layout { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 2rem; padding: 1.5rem 1rem 4rem; }
 .ug-content { min-width: 0; }
@@ -64,7 +64,7 @@ BIME
 <li><strong>Professionals</strong> — cheminformatics / computational-biology engineers</li>
 </ul>
 <p>  embedding BIME or scripting it for batch jobs.</p>
-<p>Throughout the guide, every command is copy-pasteable. Every CLI example has been validated against the v3.0.3 sweep.</p>
+<p>Run <code>bime version</code> to check the installed command-line version.</p>
 <hr/>
 <h2 id="table-of-contents">Table of contents</h2>
 <ol>
@@ -74,11 +74,11 @@ BIME
 <li><a href="#4-building-reactions">Building reactions</a></li>
 <li><a href="#5-atomatom-mapping-aam">Atom–atom mapping (AAM)</a></li>
 <li><a href="#6-mechanism-arrows">Mechanism arrows</a></li>
-<li><a href="#7-highlights-rc-bc-mapped-atoms-custom-palette">Highlights — RC / BC / mapped atoms / custom palette</a></li>
+<li><a href="#7-highlights--rc--bc--mapped-atoms--custom-palette">Highlights — RC / BC / mapped atoms / custom palette</a></li>
 <li><a href="#8-exporting">Exporting</a></li>
 <li><a href="#9-the-bime-command-line-tool">The <code>bime</code> command-line tool</a></li>
-<li><a href="#10-for-students-a-guided-tour">For students — a guided tour</a></li>
-<li><a href="#11-for-professionals-scripting-recipes">For professionals — scripting recipes</a></li>
+<li><a href="#10-for-students--a-guided-tour">For students — a guided tour</a></li>
+<li><a href="#11-for-professionals--scripting-recipes">For professionals — scripting recipes</a></li>
 <li><a href="#12-troubleshooting">Troubleshooting</a></li>
 <li><a href="#13-glossary">Glossary</a></li>
 </ol>
@@ -104,10 +104,10 @@ cd bime-dist-main</code></pre>
 shasum -a 256 -c MANIFEST.sha256</code></pre>
 <h3 id="run-bime-from-the-command-line">Run BIME from the command line</h3>
 <pre class="ug-code"><code>./bin/bime version
-# bime 3.0.3
-# RDT.version         3.0.3
-# AtomTrace.version   3.0.3
-# ToolbarPrefs.version 3.0.3</code></pre>
+# bime 3.0.4
+# RDT.version         3.0.4
+# AtomTrace.version   3.0.4
+# ToolbarPrefs.version 3.0.4</code></pre>
 <p>All four lines report the current BIME release and move in lockstep on every version — <code>RDT</code>, <code>AtomTrace</code>, and <code>ToolbarPrefs</code> are the engine modules surfaced for provenance. The CLI uses pure Node built-ins (no <code>npm install</code> step). Tested on Node 18+.</p>
 <blockquote>If <code>./bin/bime</code> is not executable, run <code>chmod +x bin/bime</code>.</blockquote>
 <h3 id="requirements">Requirements</h3>
@@ -133,24 +133,32 @@ shasum -a 256 -c MANIFEST.sha256</code></pre>
 </table>
 <hr/>
 <h2 id="2-the-workbench-at-a-glance">2. The workbench at a glance</h2>
-<p><code>workbench.html</code> is a single molecule and reaction editor. Everything happens on one surface: draw a molecule or a full reaction, then read it back in whatever format you need. There is no mode to switch into and nothing to set up — open the page and start drawing.</p>
+<p><code>workbench.html</code> is a single molecule and reaction editor. It has one drawing surface — a full toolbar and atom bar over a drawing area — with an <strong>Editor Output</strong> panel and an <strong>Inspector</strong> docked below it. Both molecules and reactions live on the <em>one</em> editor surface.</p>
 <ul>
-<li><strong>Drawing area</strong> — the canvas where you build the structure, with the</li>
+<li><strong>Drawing area</strong> — draw one molecule, or a full reaction (reactants, a</li>
 </ul>
-<p>  <strong>toolbar</strong> and <strong>atom bar</strong> above it. Draw one molecule, or a full reaction   with a reaction arrow between reactants and products (§4).</p>
+<p>  reaction arrow, and products), directly on the canvas with the complete   toolbar (<strong>Draw / Bonds / Rings / Edit / View</strong>) and the atom bar.</p>
 <ul>
-<li><strong>Editor Output</strong> — a panel below the drawing area that shows the current</li>
+<li><strong>Editor Output</strong> — read the current structure as **SMILES / SMARTS / MOL /</li>
 </ul>
-<p>  structure as <strong>SMILES / SMARTS / MOL / SDF / RXN</strong>. Copy straight from the   textarea, or download via the Export buttons (§8).</p>
+<p>  SDF / RXN**, copy straight from the textarea, or download via the Export   buttons.</p>
 <ul>
-<li><strong>Inspector</strong> — docked beside the Output. Its <strong>Clean &amp; View</strong>,</li>
+<li><strong>Inspector</strong> — the <strong>Clean &amp; View</strong>, <strong>Reaction Scheme</strong>, and <strong>Templates</strong></li>
 </ul>
-<p>  <strong>Reaction Scheme</strong>, and <strong>Templates</strong> panels act on whatever you have drawn.</p>
+<p>  panels act on the current drawing.</p>
 <ul>
 <li><strong>Live readout</strong> — a compact strip shows the current <strong>SMILES</strong> (click it to</li>
 </ul>
-<p>  copy) and a <strong>warning count</strong> (e.g. <em>0 warnings</em> or <em>⚠ 2 warnings</em>),   updating as you draw, so you always see what your edit produced. It announces   updates to screen readers.</p>
-<p>See §3 for drawing molecules, §4 for building reactions, and §5 for atom–atom mapping — all on the same editor surface.</p>
+<p>  copy) and a <strong>warning count</strong> (e.g. <em>0 warnings</em> or <em>⚠ 2 warnings</em>), updating   as you draw, and announces updates to screen readers.</p>
+<pre class="ug-code"><code>┌─────────────────────────────────────────────────────────────────┐
+│   Toolbar: Draw / Bonds / Rings / Edit / View   ·   atom bar     │
+│   ┌──────────────────────────────────────────────────────────┐  │
+│   │                                                          │  │
+│   │        [ drawing area — a molecule or a reaction ]       │  │
+│   │                                                          │  │
+│   └──────────────────────────────────────────────────────────┘  │
+│   Editor Output (SMILES / SMARTS / MOL / SDF / RXN)  ·  Inspector │
+└──────────────────────────────────────────────────────────────────┘</code></pre>
 <hr/>
 <h2 id="3-drawing-molecules">3. Drawing molecules</h2>
 <h3 id="from-the-toolbar">From the toolbar</h3>
@@ -587,12 +595,12 @@ fi</code></pre>
 <p><strong>Audience:</strong> undergrad biochemistry / organic / pharma students.</p>
 <h3 id="day-1-draw-morphine-get-a-smiles">Day 1 — Draw morphine, get a SMILES</h3>
 <ol>
-<li>Open the workbench — the molecule editor is ready to draw on.</li>
-<li>Open the <strong>SMILES String</strong> drawer, paste, and click <strong>Load</strong>:</li>
+<li>Open the workbench. The molecule editor is ready to draw.</li>
+<li>Paste into the <strong>Output → SMILES</strong> box and click <strong>Load</strong>:</li>
 </ol>
-<p>   ``<code>    CN1CC[C@]23c4c5ccc(O)c4O[C@H]2<a href="O">C@@H</a>C=C[C@H]3[C@H]1C5    </code>``    (or draw it atom by atom in the editor). Try the toolbar <strong>Best Fit</strong>    to centre it.</p>
+<p>   ``<code>    CN1CC[C@]23c4c5ccc(O)c4O[C@H]2<a href="O">C@@H</a>C=C[C@H]3[C@H]1C5    </code>``    (or draw it atom by atom with the toolbar). Try the toolbar <strong>Best Fit</strong>    to centre it.</p>
 <ol>
-<li>Read its SMILES/MOL in <strong>Editor Output</strong> below the drawing area.</li>
+<li>Read its SMILES/MOL back in <strong>Editor Output</strong> below the drawing area.</li>
 </ol>
 <h3 id="day-2-run-aam-on-a-cross-aldol-condensation">Day 2 — Run AAM on a cross-aldol condensation</h3>
 <pre class="ug-code"><code>CC(=O)C.CC(=O)CC(=O)C&gt;&gt;CC(=O)C(=CC(=O)C)C.O</code></pre>
@@ -670,15 +678,13 @@ done &lt; reactions.csv &gt; aam.jsonl</code></pre>
 </ul>
 <p>  in v2.0.65)*.</p>
 <h3 id="workbench-how-do-i-draw-a-brand-new-structure">Workbench: how do I draw a brand-new structure?</h3>
-<p>On first load the drawing area is empty and shows a short prompt. Start drawing straight away — pick an element and bond from the toolbar and click on the canvas, drop a ring, or paste a SMILES into the <strong>Output → SMILES</strong> box and it is parsed and laid out for you. The current structure appears in <strong>Editor Output</strong> as you go, with its live SMILES and a warning count in the readout strip <em>(v2.3.8)</em>.</p>
-<h3 id="rs-and-symmetric-rings-v2412">R/S and symmetric rings <em>(v2.4.12)</em></h3>
-<blockquote>BIME never guesses a stereodescriptor. A stereocentre whose CIP priorities cannot be resolved unambiguously is left unlabelled rather than shown a possibly-wrong R/S. This is most visible on the symmetric ring cyclitols (the inositol family): each ring carbon&#39;s two ring paths are constitutionally identical, so the descriptor cannot be settled without a stereo-aware ring analysis. Acyclic centres — including pseudo-asymmetric ones (lowercase r/s) and meso sugar alcohols (which are labelled with the correct mix of R and S) — resolve normally. The symmetric-ring abstention is a deliberate, documented never-wrong choice: an honest blank, not a wrong letter, pending a stereo-aware ring resolver.</blockquote>
-<h3 id="workbench-how-does-it-work-on-a-phone">Workbench: how does it work on a phone?</h3>
-<p>On a narrow screen (≤720px wide) the workbench shows a bottom <strong>dock</strong> with three buttons: <strong>Draw</strong>, <strong>Fit</strong>, and <strong>Inspect</strong>. <strong>Draw</strong> starts a fresh structure; <strong>Fit</strong> re-centres the drawing in the viewport; <strong>Inspect</strong> slides the Inspector up as a bottom sheet so the Selection details, Warnings, and the Command palette stay reachable (tap <strong>Inspect</strong> again, press <strong>Esc</strong>, or tap the ✕ to close it). The drawing area, toolbar, and Editor Output all stay reachable, so a full structure or reaction can be drawn and read on a phone.</p>
+<p>On first load the editor is empty and ready to draw. Build a structure with the <strong>Draw → Bond / Chain</strong> tools and the atom bar, drop a ring from the <strong>Rings</strong> group, or paste a SMILES into the <strong>Output → SMILES</strong> box and click <strong>Load</strong> to have BIME parse, lay out, and render it. Read the result back as <strong>SMILES / SMARTS / MOL / SDF / RXN</strong> in Editor Output — with a live SMILES and warning count in the readout strip <em>(v2.3.8)</em> — and use <strong>Best Fit</strong> to centre it or <strong>Clean 2D</strong> to tidy the layout.</p>
+<h3 id="rs-descriptors-on-symmetric-rings-v2412">R/S descriptors on symmetric rings <em>(v2.4.12)</em></h3>
+<blockquote><strong>R/S and symmetric rings (v2.4.12).</strong> BIME never guesses a stereodescriptor. A stereocentre whose CIP priorities cannot be resolved unambiguously is left unlabelled rather than shown a possibly-wrong R/S. This is most visible on the symmetric ring cyclitols (the inositol family): each ring carbon&#39;s two ring paths are constitutionally identical, so the descriptor cannot be settled without a stereo-aware ring analysis. Acyclic centres — including pseudo-asymmetric ones (lowercase r/s) and meso sugar alcohols (which are labelled with the correct mix of R and S) — resolve normally. The symmetric-ring abstention is a deliberate, documented never-wrong choice: an honest blank, not a wrong letter, pending a stereo-aware ring resolver.</blockquote>
 <h3 id="accessibility-colour-is-never-the-only-signal">Accessibility: colour is never the only signal</h3>
-<p>Everything the canvas conveys with colour also carries a <strong>non-colour</strong> cue, so the workbench reads in greyscale and to colour-blind users:</p>
+<p>Everything the editor conveys with colour also carries a <strong>non-colour</strong> cue, so the workbench reads in greyscale and to colour-blind users:</p>
 <ul>
-<li><strong>Reaction-arrow type</strong> — the four types differ by <em>shape</em> (see §5), not colour.</li>
+<li><strong>Reaction-arrow type</strong> — the four types differ by <em>shape</em> (see §4), not colour.</li>
 </ul>
 <p>The <strong>drawing canvas</strong> is reachable and described for screen-reader and keyboard users: it is in the focus order (<strong>Tab</strong> to it) and announces a live description of what is drawn — &quot;Molecule drawing canvas, empty canvas&quot; when nothing is there, otherwise the molecule name (if set) plus an atom/bond tally (and &quot;reaction scheme&quot; when a reaction arrow is present), updating as you draw. A focus ring shows when keyboard focus lands on it. (Drawing atoms <em>with the keyboard</em> is planned for a later release; today the canvas is reachable and self-describing, and editing is via pointer.)</p>
 <h3 id="cli-bime-export-x-format-png-is-refused">CLI: <code>bime export &#39;X&#39; --format png</code> is refused</h3>
@@ -786,8 +792,7 @@ done &lt; reactions.csv &gt; aam.jsonl</code></pre>
 <li class="ug-toc-lvl-3"><a href="#parse-failed-my-smiles-isnt-recognised">&quot;Parse failed&quot; — my SMILES isn&#39;t recognised</a></li>
 <li class="ug-toc-lvl-3"><a href="#aam-status-unbalanced">AAM status = unbalanced</a></li>
 <li class="ug-toc-lvl-3"><a href="#workbench-how-do-i-draw-a-brand-new-structure">Workbench: how do I draw a brand-new structure?</a></li>
-<li class="ug-toc-lvl-3"><a href="#rs-and-symmetric-rings-v2412">R/S and symmetric rings (v2.4.12)</a></li>
-<li class="ug-toc-lvl-3"><a href="#workbench-how-does-it-work-on-a-phone">Workbench: how does it work on a phone?</a></li>
+<li class="ug-toc-lvl-3"><a href="#rs-descriptors-on-symmetric-rings-v2412">R/S descriptors on symmetric rings (v2.4.12)</a></li>
 <li class="ug-toc-lvl-3"><a href="#accessibility-colour-is-never-the-only-signal">Accessibility: colour is never the only signal</a></li>
 <li class="ug-toc-lvl-3"><a href="#cli-bime-export-x-format-png-is-refused">CLI: bime export &#39;X&#39; --format png is refused</a></li>
 <li class="ug-toc-lvl-3"><a href="#module-not-found-running-the-cli">&quot;Module not found&quot; running the CLI</a></li>
@@ -796,7 +801,7 @@ done &lt; reactions.csv &gt; aam.jsonl</code></pre>
 </ul></nav>
 </main>
 <footer style="text-align:center;color:#64748b;font-size:0.78rem;padding:1rem 0 3rem">
-BIME v3.0.3 — © 2026 BioInception PVT LTD / Syed Asad Rahman — Apache-2.0 — <a href="https://github.com/asad/bime-dist">github.com/asad/bime-dist</a>
+BIME v3.0.4 — © 2026 BioInception PVT LTD / Syed Asad Rahman — Apache-2.0 — <a href="https://github.com/asad/bime-dist">github.com/asad/bime-dist</a>
 </footer>
 </body>
 </html>

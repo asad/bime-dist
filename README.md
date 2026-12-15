@@ -98,7 +98,7 @@ cd bime-dist && open workbench.html
 ```
 
 The editor runs entirely in the browser and makes no external network
-calls. The pre-built `dist/bime.min.js` is about 900 KiB minified and ships
+calls. The pre-built `dist/bime.min.js` is about 1.1 MB minified and ships
 with SHA-384 Subresource Integrity hashes for browser-side tamper
 detection.
 

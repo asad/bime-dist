@@ -140,7 +140,8 @@
     }
 
     function measureText(text, fSize, fFamily) {
-        if (typeof document === 'undefined') return text.length * fSize * 0.6;
+        var estimate = text.length * fSize * 0.75;
+        if (typeof document === 'undefined') return estimate;
         // If no session is open (defensive: ad-hoc measurement) attach lazily
         // and detach immediately so we still don't leak.
         var ownSession = false;
@@ -150,13 +151,14 @@
         }
         var t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         t.setAttribute('font-size', fSize);
+        t.setAttribute('font-weight', 'bold');
         t.setAttribute('font-family', fFamily || 'sans-serif');
         t.textContent = text;
         _measureSVG.appendChild(t);
-        var w = t.getComputedTextLength();
+        var w = t.getComputedTextLength ? t.getComputedTextLength() : 0;
         _measureSVG.removeChild(t);
         if (ownSession) _endMeasureSession();
-        return w;
+        return w > 0 ? w : estimate;
     }
 
     // ---------------------------------------------------------------------------
@@ -224,54 +226,11 @@
         if (!mol.reactionArrow || typeof mol.getComponents !== 'function') {
             Layout.layout(mol); return;   // single molecule: just refine geometry
         }
-        var mid0 = (mol.reactionArrow.x1 + mol.reactionArrow.x2) / 2;
-        var arrowType = mol.reactionArrow.type || 'forward';
-        var groups = mol.getComponents().map(function (ids) {
-            var sx = 0;
-            for (var i = 0; i < ids.length; i++) { var a = mol.getAtom(ids[i]); sx += a ? a.x : 0; }
-            return { ids: ids, cx0: sx / Math.max(1, ids.length) };
-        });
-        Layout.layout(mol);   // refine each component's internal geometry
-        function bounds(ids) {
-            var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-            for (var i = 0; i < ids.length; i++) {
-                var a = mol.getAtom(ids[i]); if (!a) { continue; }
-                if (a.x < b.minX) { b.minX = a.x; } if (a.y < b.minY) { b.minY = a.y; }
-                if (a.x > b.maxX) { b.maxX = a.x; } if (a.y > b.maxY) { b.maxY = a.y; }
-            }
-            return b;
-        }
-        var byCx = function (a, b) { return a.cx0 - b.cx0; };
-        var reactants = groups.filter(function (g) { return g.cx0 < mid0; }).sort(byCx);
-        var products  = groups.filter(function (g) { return g.cx0 >= mid0; }).sort(byCx);
-        var gMinY = Infinity, gMaxY = -Infinity;
-        groups.forEach(function (g) {
-            var b = bounds(g.ids);
-            if (b.minY < gMinY) { gMinY = b.minY; }
-            if (b.maxY > gMaxY) { gMaxY = b.maxY; }
-        });
-        var centreY = (gMinY + gMaxY) / 2;
-        var FRAG_GAP = BOND_LENGTH * 1.6, ARROW_PAD = BOND_LENGTH * 1.3, ARROW_LEN = BOND_LENGTH * 3;
-        var cursorX = 0;
-        function place(list) {
-            for (var i = 0; i < list.length; i++) {
-                var b = bounds(list[i].ids);
-                var shiftX = cursorX - b.minX, shiftY = centreY - (b.minY + b.maxY) / 2;
-                for (var j = 0; j < list[i].ids.length; j++) {
-                    var a = mol.getAtom(list[i].ids[j]); if (a) { a.x += shiftX; a.y += shiftY; }
-                }
-                cursorX += (b.maxX - b.minX) + FRAG_GAP;
-            }
-        }
-        place(reactants);
-        var ax1 = (reactants.length ? cursorX - FRAG_GAP : 0) + ARROW_PAD;
-        var ax2 = ax1 + ARROW_LEN;
-        cursorX = ax2 + ARROW_PAD;
-        place(products);
-        mol.reactionArrow = { x1: ax1, y1: centreY, x2: ax2, y2: centreY, type: arrowType, conditions: '' };
-        if (typeof mol.computeReactionPlusSigns === 'function') {
-            mol.reactionPlusSigns = mol.computeReactionPlusSigns(mol.reactionArrow);
-        }
+        var arrow0 = mol.reactionArrow;
+        var sides = mol.reactionSides();       // roles from the parse layout
+        Layout.layout(mol);                    // refine each component's internal geometry
+        mol.packReaction(sides, { fragGap: 1.6, plusWidth: 0, padBefore: 1.3, padAfter: 1.3, padEmpty: 1.3,
+                                  type: arrow0.type || 'forward', conditions: arrow0.conditions || '' });
     }
 
     ImageExport.toReactionMapSVG = function(mol, result, options) {
@@ -387,10 +346,27 @@
             svgStr = _buildSVG(mol, _mergeOpts(opts, { width: w, height: h }));
         }
 
+        // A caller may mark the drawing before it is rasterised (the editor
+        // passes its export stamp). The marked SVG may be taller, for a
+        // footer, so the canvas takes the marked SVG's own size.
+        if (typeof opts.transformSvg === 'function') {
+            var marked = opts.transformSvg(svgStr);
+            if (typeof marked === 'string' && marked.indexOf('<svg') !== -1) {
+                svgStr = marked;
+                var rootTag = /<svg\b[^<>]*>/.exec(svgStr);
+                var mw = rootTag && /\swidth="([0-9.]+)"/.exec(rootTag[0]);
+                var mh = rootTag && /\sheight="([0-9.]+)"/.exec(rootTag[0]);
+                if (mw && mh && parseFloat(mw[1]) > 0 && parseFloat(mh[1]) > 0) {
+                    w = parseFloat(mw[1]);
+                    h = parseFloat(mh[1]);
+                }
+            }
+        }
+
         return new Promise(function(resolve, reject) {
             var canvas = document.createElement('canvas');
-            canvas.width = w * scale;
-            canvas.height = h * scale;
+            canvas.width = Math.round(w * scale);
+            canvas.height = Math.round(h * scale);
             var ctx = canvas.getContext('2d');
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
@@ -673,7 +649,15 @@
 
     function _buildSVGImpl(mol, opts) {
 
-        var fontSize = opts.fontSize || DEFAULTS.fontSize;
+        // opts.style: any subset of Molecule.DRAW_STYLE. Only the keys given
+        // replace this export's own colours and sizes, so an export with no
+        // style is drawn as before (print mode keeps its own colours).
+        var styleIn = (opts.style && typeof opts.style === 'object') ? opts.style : {};
+        var style = (typeof Molecule !== 'undefined' && Molecule.drawStyle) ? Molecule.drawStyle(styleIn) : {};
+        function styled(key, fallback) {
+            return (Object.prototype.hasOwnProperty.call(styleIn, key) && style[key]) ? style[key] : fallback;
+        }
+        var fontSize = styled('fontSize', 0) || opts.fontSize || DEFAULTS.fontSize;
         var bondWidth = opts.bondWidth || DEFAULTS.bondWidth;
         var padding = opts.padding !== undefined ? opts.padding : DEFAULTS.padding;
         var doubleBondGap = opts.doubleBondGap || DEFAULTS.doubleBondGap;
@@ -744,15 +728,25 @@
         var showReactionCentre = !!opts.showReactionCenter;
         var showBondChangesOv = !!opts.showBondChanges;
         var showMapNumbers = opts.showMapNumbers !== false;
-        var bcColors = printMode ? BOND_CHANGE_COLORS_PRINT : BOND_CHANGE_COLORS;
+        var bcBase = printMode ? BOND_CHANGE_COLORS_PRINT : BOND_CHANGE_COLORS;
+        var bcColors = {
+            cleaved: styled('cleaved', bcBase.cleaved), formed: styled('formed', bcBase.formed),
+            order: styled('order', bcBase.order), stereo: styled('stereo', bcBase.stereo)
+        };
+        var pairPalette = styled('pairs', COMPONENT_PAIR_PALETTE);
+        var pairNeutral = styled('pairNeutral', COMPONENT_PAIR_NEUTRAL);
+        var rcRing = styled('reactionCentre', REACTION_CENTRE_RING);
+        var mapColor = styled('mapNumber', '#0d9488');
+        var mapFontSize = styled('mapFontSize', 12);
+        var inkColor = styled('bond', printMode ? '#000000' : '#333333');
 
         // atomId -> pale halo colour (mapped sub-fragment / trace colouring).
         var atomHalo = {};
         for (var _cp = 0; _cp < componentPairs.length; _cp++) {
             var _pair = componentPairs[_cp];
-            var _pColor = _pair.color || (_pair.paletteIndex >= 0
-                ? COMPONENT_PAIR_PALETTE[_pair.paletteIndex % COMPONENT_PAIR_PALETTE.length]
-                : COMPONENT_PAIR_NEUTRAL);
+            var _pColor = _safePaint(_pair.color, '') || (_pair.paletteIndex >= 0
+                ? pairPalette[_pair.paletteIndex % pairPalette.length]
+                : pairNeutral);
             var _pids = (_pair.reactantAtomIds || []).concat(_pair.productAtomIds || []);
             for (var _pp = 0; _pp < _pids.length; _pp++) { atomHalo[_pids[_pp]] = _pColor; }
         }
@@ -768,16 +762,22 @@
             var _ck = _bcColorKey(_chg.type || _chg.kind);
             if (_chg.reactantBond !== undefined && _chg.reactantBond !== null) { changedBond[_chg.reactantBond] = _ck; }
             if (_chg.productBond !== undefined && _chg.productBond !== null) { changedBond[_chg.productBond] = _ck; }
+            // The reaction centre: the atoms named, and both ends of each
+            // changed bond (as the editor canvas rings them).
             var _catoms = (_chg.atoms || []).concat([_chg.atom, _chg.productAtom]);
+            [_chg.reactantBond, _chg.productBond].forEach(function(id) {
+                var _cb = (id === undefined || id === null) ? null : mol.getBond(id);
+                if (_cb) { _catoms.push(_cb.atom1, _cb.atom2); }
+            });
             for (var _ci = 0; _ci < _catoms.length; _ci++) {
                 if (_catoms[_ci] !== undefined && _catoms[_ci] !== null) { rcAtom[_catoms[_ci]] = true; }
             }
         }
 
         // Print mode uses journal-standard font stack.
-        var fontFamily = printMode
+        var fontFamily = styled('fontFamily', '') || (printMode
             ? '"Helvetica Neue", Helvetica, Arial, sans-serif'
-            : (opts.fontFamily || DEFAULTS.fontFamily);
+            : (opts.fontFamily || DEFAULTS.fontFamily));
 
         // v1.8.6: emit fontFamily into SVG attributes safely. The default
         // stack contains "Segoe UI" with literal double quotes, which —
@@ -797,6 +797,16 @@
 
         var targetW = opts.width || DEFAULTS.width;
         var targetH = opts.height || DEFAULTS.height;
+        var outputW = targetW, outputH = targetH;
+        // Fit the complete drawing, including the type, into a thumbnail.
+        // Shrinking coordinates alone lets label masks erase short bonds.
+        if (!opts.fixedScale) {
+            var minScale = 2.5 * fontSize / BOND_LENGTH;
+            var fit = Math.max(1, (molW * minScale + 2 * padding) / targetW,
+                                  (molH * minScale + 2 * padding) / targetH);
+            targetW *= fit;
+            targetH *= fit;
+        }
         var innerW = targetW - padding * 2;
         var innerH = targetH - padding * 2;
 
@@ -818,6 +828,7 @@
         function ty(y) { return (y + offsetY) * scale; }
 
         function atomColor(symbol) {
+            if (style.atoms && style.atoms[symbol]) return style.atoms[symbol];
             if (printMode && PRINT_COLORS[symbol]) return PRINT_COLORS[symbol];
             var elem = ELEMENTS[symbol];
             return elem ? elem.color : '#333333';
@@ -827,9 +838,15 @@
             return measureText(text, fontSize, fontFamily);
         }
 
+        // The text an atom is drawn with: R1 for an R-group, a '*' atom's
+        // alias, the element symbol otherwise (the editor's rule).
+        function labelText(atom) {
+            return Molecule.displaySymbol ? Molecule.displaySymbol(atom) : atom.symbol;
+        }
+
         function labelRadius(atom) {
             if (atom.symbol === 'C' && atom.charge === 0 && atom.isotope === 0 && mol.degree(atom.id) > 0) return 0;
-            return estimateTextWidth(atom.symbol) / 2 + labelPad;
+            return estimateTextWidth(labelText(atom)) / 2 + labelPad;
         }
 
         // Collect ring info for double bond offset and aromatic circles
@@ -849,24 +866,9 @@
             return null;
         }
 
-        // Hydrogen placement direction
+        // Hydrogen placement direction: the editor's rule.
         function hydrogenDirection(atom) {
-            var neighbors = mol.getNeighbors(atom.id);
-            if (neighbors.length === 0) return 'right';
-            var sumX = 0, sumY = 0;
-            for (var i = 0; i < neighbors.length; i++) {
-                var n = mol.getAtom(neighbors[i]);
-                if (!n) continue;
-                var dx = n.x - atom.x;
-                var dy = n.y - atom.y;
-                var len = Math.sqrt(dx * dx + dy * dy);
-                if (len > 0) { sumX += dx / len; sumY += dy / len; }
-            }
-            var angle = Math.atan2(-sumY, -sumX);
-            if (angle > -Math.PI / 4 && angle <= Math.PI / 4) return 'right';
-            if (angle > Math.PI / 4 && angle <= 3 * Math.PI / 4) return 'down';
-            if (angle > -3 * Math.PI / 4 && angle <= -Math.PI / 4) return 'up';
-            return 'left';
+            return Molecule.hydrogenLabelSide(mol, atom);
         }
 
         var parts = [];
@@ -914,7 +916,7 @@
                 if (colorAtoms && atomHalo[_ha.id]) {
                     _fill = atomHalo[_ha.id];
                 } else if (showMappedAtoms && _ha.mapNumber > 0) {
-                    _fill = COMPONENT_PAIR_NEUTRAL;
+                    _fill = pairNeutral;
                 }
                 if (_fill) {
                     parts.push('<circle cx="' + _r(_hcx) + '" cy="' + _r(_hcy) + '" r="' + _r(haloR) +
@@ -922,13 +924,14 @@
                 }
                 if (showReactionCentre && rcAtom[_ha.id]) {
                     parts.push('<circle cx="' + _r(_hcx) + '" cy="' + _r(_hcy) + '" r="' + _r(haloR + 2) +
-                        '" fill="none" stroke="' + REACTION_CENTRE_RING +
+                        '" fill="none" stroke="' + rcRing +
                         '" stroke-width="1.5" stroke-dasharray="3,2"/>');
                 }
             }
         }
 
         // --- Bonds ---
+        var strokes = [];
         for (var bi = 0; bi < mol.bonds.length; bi++) {
             var bond = mol.bonds[bi];
             var a1 = mol.getAtom(bond.atom1);
@@ -949,7 +952,7 @@
             x1 += nx * trim1; y1 += ny * trim1;
             x2 -= nx * trim2; y2 -= ny * trim2;
 
-            var bColor = printMode ? '#000000' : '#333333';
+            var bColor = inkColor;
             // v2.4.13: bond-change stroke override (red cleaved / green formed /
             // amber order / purple stereo) for bonds named in bondChanges.
             if (showBondChangesOv && bond.id !== undefined && changedBond[bond.id]) {
@@ -962,11 +965,13 @@
             // bond.stereo is also used by SmilesWriter for E/Z markers,
             // so we don't want NonplanarBonds to mutate it. depictStereo
             // is depiction-only.
+            // A SMILES / or \ mark ('directional') is not a wedge.
             var depictWedge = (bond.depictStereo !== undefined && bond.depictStereo !== 0)
-                              ? bond.depictStereo : bond.stereo;
+                              ? bond.depictStereo
+                              : (bond.stereoKind === 'directional' ? 0 : bond.stereo);
             var depictFromAtomId = bond.depictStereoFromAtom;
             // If a depict-from atom is recorded, ensure x1,y1 corresponds
-            // to it (the WIDE end of the wedge). Otherwise use bond.atom1
+            // to it (the narrow end of the wedge). Otherwise use bond.atom1
             // direction as before.
             if (depictFromAtomId !== null && depictFromAtomId !== undefined &&
                 depictFromAtomId !== bond.atom1 &&
@@ -977,6 +982,7 @@
                 x2 = sx; y2 = sy;
                 var snx = nx; nx = -nx; var sny = ny; ny = -ny;  // reverse
             }
+            var single = null, spread = 0, inkLength = len - trim1 - trim2;
             if (depictWedge === Molecule.STEREO_WEDGE) {
                 // Wedge bond (filled triangle)
                 var wdx = x2 - x1, wdy = y2 - y1;
@@ -991,7 +997,10 @@
                     '" fill="' + bColor + '" stroke="' + bColor + '" stroke-width="0.5" stroke-linejoin="round"/>');
 
             } else if (depictWedge === Molecule.STEREO_DASH) {
-                // Dashed wedge bond
+                var wideTrim = depictFromAtomId === bond.atom2 ? trim1 : trim2;
+                var inset = Molecule.hashLabelInset(nx, ny, wideTrim, fontSize, inkLength);
+                x2 -= nx * inset; y2 -= ny * inset;
+                inkLength -= inset;
                 var ddx = x2 - x1, ddy = y2 - y1;
                 var dlen = Math.sqrt(ddx * ddx + ddy * ddy);
                 if (dlen < 0.5) continue;
@@ -1008,6 +1017,7 @@
 
             } else if (bond.type === Molecule.BOND_DOUBLE || (kekuleSet && kekuleSet[bond.id])) {
                 var ringForBond = findRingForBond(bond);
+                spread = ringForBond ? doubleBondGap * 1.5 : doubleBondGap;
                 if (ringForBond) {
                     // Ring double bond: main + offset
                     var rcx2 = tx(ringForBond.center.x);
@@ -1035,6 +1045,7 @@
                 }
 
             } else if (bond.type === Molecule.BOND_TRIPLE) {
+                spread = tripleBondGap;
                 var px3 = -ny * tripleBondGap, py3 = nx * tripleBondGap;
                 parts.push(_svgLine(x1, y1, x2, y2, bColor, bondWidth));
                 parts.push(_svgLine(x1 + px3, y1 + py3, x2 + px3, y2 + py3, bColor, bondWidth * 0.7));
@@ -1042,9 +1053,18 @@
 
             } else {
                 // Single bond
+                if (bond.type === Molecule.BOND_SINGLE) single = parts.length;
                 parts.push(_svgLine(x1, y1, x2, y2, bColor, bondWidth));
             }
+            if (inkLength > 0 && !bond.isQuery && !bond.queryType) {
+                strokes.push({ bond: bond, x: x1, y: y1, nx: nx, ny: ny, len: inkLength,
+                    line: single, width: Number(bondWidth) + 2 * spread, wedge: depictWedge ? wedgeWidth : 0,
+                    x2: x2, y2: y2, color: bColor });
+            }
         }
+        Molecule.gapCrossingBonds(strokes, function(s, dash) {
+            parts[s.line] = _svgLine(s.x, s.y, s.x2, s.y2, s.color, bondWidth, dash);
+        });
 
         // --- Atoms ---
         for (var ai2 = 0; ai2 < mol.atoms.length; ai2++) {
@@ -1055,9 +1075,10 @@
 
             var showLabel = atom.symbol !== 'C' || atom.charge !== 0 ||
                 atom.isotope > 0 || mol.degree(atom.id) === 0;
+            var hLabelDir = null;   // side the H label went to, for the map number
 
             if (showLabel) {
-                var tw = estimateTextWidth(atom.symbol);
+                var tw = estimateTextWidth(labelText(atom));
 
                 // White background behind label
                 parts.push('<rect x="' + _r(ax - tw / 2 - labelPad) + '" y="' + _r(ay - fontSize / 2 - 2) +
@@ -1067,7 +1088,7 @@
                 // Atom label
                 parts.push('<text x="' + _r(ax) + '" y="' + _r(ay + fontSize * 0.35) +
                     '" fill="' + elemColor + '" font-size="' + fontSize + 'px" font-family="' + fontFamilyAttr +
-                    '" font-weight="bold" text-anchor="middle">' + _esc(atom.symbol) + '</text>');
+                    '" font-weight="bold" text-anchor="middle">' + _esc(labelText(atom)) + '</text>');
 
                 // Charge
                 if (atom.charge !== 0) {
@@ -1086,11 +1107,13 @@
                         var hStr = 'H';
                         var hCountStr = hCount > 1 ? '' + hCount : '';
                         var hDir = hydrogenDirection(atom);
+                        hLabelDir = hDir;
                         var hFontSize = fontSize * 0.77;
-                        var hTextW = estimateTextWidth(hStr) + (hCountStr ? estimateTextWidth(hCountStr) * 0.6 : 0);
+                        var hTextW = measureText(hStr, hFontSize, fontFamily) +
+                            (hCountStr ? measureText(hCountStr, hFontSize * 0.75, fontFamily) : 0);
                         var hx, hy, hAnchor;
                         if (hDir === 'left') {
-                            hx = ax - tw / 2 - (atom.charge !== 0 ? 10 : 2) - hTextW / 2;
+                            hx = ax - tw / 2 - (atom.charge !== 0 ? 10 : 1);
                             hy = ay + fontSize * 0.35;
                             hAnchor = 'end';
                         } else if (hDir === 'up') {
@@ -1098,16 +1121,14 @@
                         } else if (hDir === 'down') {
                             hx = ax; hy = ay + fontSize * 1.2; hAnchor = 'middle';
                         } else {
-                            hx = ax + tw / 2 + (atom.charge !== 0 ? 10 : 2) + hTextW / 2;
+                            hx = ax + tw / 2 + (atom.charge !== 0 ? 10 : 1);
                             hy = ay + fontSize * 0.35;
                             hAnchor = 'start';
                         }
 
                         // Background behind H label
                         if (hDir === 'left' || hDir === 'right') {
-                            var hBgX = hDir === 'right'
-                                ? ax + tw / 2 + (atom.charge !== 0 ? 10 : 2)
-                                : ax - tw / 2 - (atom.charge !== 0 ? 10 : 2) - hTextW;
+                            var hBgX = hDir === 'right' ? hx : hx - hTextW;
                             parts.push('<rect x="' + _r(hBgX - 1) + '" y="' + _r(ay - fontSize / 2 - 2) +
                                 '" width="' + _r(hTextW + 2) + '" height="' + _r(fontSize + 4) +
                                 '" fill="' + haloFill + '" stroke="none"/>');
@@ -1140,11 +1161,21 @@
                     '" text-anchor="middle">' + (ai2 + 1) + '</text>');
             }
 
-            // Atom-atom mapping numbers
+            // Atom-atom mapping numbers: below the atom, or in the widest free
+            // gap when the H label or a bond is there (as on screen).
             if (showMapNumbers && atom.mapNumber > 0) {
+                var mapX = ax;
                 var mapY = ay + fontSize + 6;
-                parts.push('<text x="' + _r(ax) + '" y="' + _r(mapY + 12 * 0.3) +
-                    '" fill="#0d9488" font-size="12px" font-family="' + fontFamilyAttr +
+                var mapAngle = Molecule.mapNumberAngle(mol, atom, showLabel ? hLabelDir : null);
+                if (mapAngle !== Math.PI / 2) {
+                    var mapDown = fontSize + 6 - mapFontSize * 0.2 + 2;
+                    var mapSide = (showLabel ? estimateTextWidth(labelText(atom)) / 2 + labelPad : 4) +
+                        (String(atom.mapNumber).length * mapFontSize * 0.65 + 6) / 2 + 2;
+                    mapX = ax + Math.cos(mapAngle) * mapSide;
+                    mapY = ay + Math.sin(mapAngle) * mapDown + (fontSize + 6 - mapDown);
+                }
+                parts.push('<text x="' + _r(mapX) + '" y="' + _r(mapY + mapFontSize * 0.3) +
+                    '" fill="' + mapColor + '" font-size="' + mapFontSize + 'px" font-family="' + fontFamilyAttr +
                     '" font-weight="bold" text-anchor="middle">' + atom.mapNumber + '</text>');
             }
         }
@@ -1154,7 +1185,7 @@
             var arrow = mol.reactionArrow;
             var ax1 = tx(arrow.x1), ay1 = ty(arrow.y1);
             var ax2 = tx(arrow.x2), ay2 = ty(arrow.y2);
-            var arrowColor = printMode ? '#000000' : '#333333';
+            var arrowColor = inkColor;
             var adx = ax2 - ax1, ady = ay2 - ay1;
             var alen = Math.sqrt(adx * adx + ady * ady);
             if (alen > 1) {
@@ -1254,8 +1285,8 @@
                 '</rdf:Description></rdf:RDF></metadata>';
         }
 
-        var svgOpen = '<svg xmlns="http://www.w3.org/2000/svg" width="' + targetW + '" height="' + targetH +
-            '" viewBox="0 0 ' + targetW + ' ' + targetH + '"' +
+        var svgOpen = '<svg xmlns="http://www.w3.org/2000/svg" width="' + outputW + '" height="' + outputH +
+            '" viewBox="0 0 ' + _r(targetW) + ' ' + _r(targetH) + '"' +
             ' font-family="' + fontFamilyAttr + '">';
 
         return svgOpen + metadata + bgRect + parts.join('') + '</svg>';
@@ -1274,9 +1305,10 @@
             '<rect width="' + w + '" height="' + h + '" fill="' + bg + '"/></svg>';
     }
 
-    function _svgLine(x1, y1, x2, y2, color, width) {
+    function _svgLine(x1, y1, x2, y2, color, width, dash) {
         return '<line x1="' + _r(x1) + '" y1="' + _r(y1) + '" x2="' + _r(x2) + '" y2="' + _r(y2) +
-            '" stroke="' + color + '" stroke-width="' + _r(width) + '" stroke-linecap="round"/>';
+            '" stroke="' + color + '" stroke-width="' + _r(width) + '" stroke-linecap="round"' +
+            (dash ? ' stroke-dasharray="' + dash + '"' : '') + '/>';
     }
 
     function _r(n) {

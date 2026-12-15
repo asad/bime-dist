@@ -44,7 +44,7 @@
      */
     NonplanarBonds.assign = function (mol) {
         if (!mol || !mol.atoms || !mol.bonds) return 0;
-        var assigned = 0;
+        var assigned = 0, crossed;
         // Build bond-by-atom lookup once.
         var bondsByAtom = {};
         for (var b = 0; b < mol.bonds.length; b++) {
@@ -61,25 +61,38 @@
         // before re-deriving. bond.stereo is owned by SmilesWriter (for
         // / \ E/Z markers) and by MolEditor (for MOL-imported wedge/dash);
         // we don't touch it.
+        // A wedge drawn by hand or in a file on a bond that also carries a
+        // / \ mark is held in depictStereo too (depictStereoDrawn); it stays.
         for (var b2 = 0; b2 < mol.bonds.length; b2++) {
+            if (mol.bonds[b2].depictStereoDrawn && mol.bonds[b2].depictStereo) continue;
             mol.bonds[b2].depictStereo = STEREO_NONE;
             mol.bonds[b2].depictStereoFromAtom = null;
+            mol.bonds[b2].depictStereoDrawn = false;
         }
 
         for (var i = 0; i < mol.atoms.length; i++) {
             var atom = mol.atoms[i];
             // Skip if not a stereo centre.
-            var hasCipLabel = atom.cipLabel === 'R' || atom.cipLabel === 'S';
-            var hasChirality = atom.chirality === '@' || atom.chirality === '@@';
-            if (!hasCipLabel && !hasChirality) continue;
+            // The wedge is chosen to show atom.chirality, so a centre needs
+            // one; a CIP label alone does not say which way to draw it.
+            if (atom.chirality !== '@' && atom.chirality !== '@@') continue;
             // Heuristic: only sp3 atoms can be stereo centres. Skip
             // aromatic atoms.
             if (atom.aromatic) continue;
             var ab = bondsByAtom[atom.id] || [];
             if (ab.length < 3) continue;
-            // v1.8.17 perf: pass bondsByAtom to avoid O(N·M) re-scan
-            // inside assignTetrahedral.
-            var assignedCount = NonplanarBonds.assignTetrahedral(mol, atom, ab, ringAtomSet, bondsByAtom);
+            // A wedge drawn by hand or read from a file shows this centre
+            // already (its narrow end, atom1, is here).
+            var drawn = false;
+            for (var di = 0; di < ab.length; di++) {
+                if (global.Molecule.drawnWedgeZ(ab[di], atom.id)) drawn = true;
+            }
+            if (drawn) continue;
+            // Check once per drawing, and only when a ring junction needs a wedge.
+            if (!crossed && ringAtomSet[atom.id] && ab.every(function(bond) {
+                return ringAtomSet[bond.otherAtom(atom.id)];
+            })) crossed = global.Molecule.crossedBonds(mol);
+            var assignedCount = NonplanarBonds.assignTetrahedral(mol, atom, ab, ringAtomSet, bondsByAtom, crossed);
             if (assignedCount > 0) assigned += assignedCount;
         }
         return assigned;
@@ -92,19 +105,23 @@
      *
      * Returns the count of stereo bonds set (0 or 1).
      */
-    NonplanarBonds.assignTetrahedral = function (mol, atom, bonds, ringAtomSet, bondsByAtom) {
+    NonplanarBonds.assignTetrahedral = function (mol, atom, bonds, ringAtomSet, bondsByAtom, crossed) {
         if (!atom || !bonds || bonds.length < 3) return 0;
-        var bestBond = null, bestScore = -Infinity;
+        var candidates = [];
 
         for (var i = 0; i < bonds.length; i++) {
             var b = bonds[i];
-            // Only single bonds can be wedge/dash.
+            // Only single bonds can be wedge/dash, and not one that already
+            // carries another centre's drawn wedge.
             if (b.type !== 1 && b.type !== undefined) continue;
+            // A bond already given to a centre earlier in this pass is taken.
+            if ((b.stereoKind === 'wedge' && b.stereo) || b.depictStereo) continue;
             // The other end of the bond.
             var otherId = (b.atom1 === atom.id) ? b.atom2 : b.atom1;
             var other = mol.getAtom(otherId);
             if (!other) continue;
             var score = 0;
+            if (crossed && crossed.has(b)) score -= 250;
             // Prefer non-ring bonds.
             if (!ringAtomSet[atom.id] || !ringAtomSet[otherId]) score += 100;
             // Prefer bonds to terminal atoms (degree 1 — usually H or
@@ -121,6 +138,8 @@
                 }
             }
             if (otherBonds === 1) score += 50;
+            // Leave a neighbouring stereocentre its own bonds where possible.
+            if (other.chirality) score -= 20;
             // Prefer hydrogens (or atoms with implicit H).
             if (other.symbol === 'H') score += 30;
             // Penalise existing-stereo bonds (don't overwrite double-bond
@@ -148,20 +167,24 @@
                 // Larger diff = more outward = better.
                 score += (diff / Math.PI) * 40;
             }
-            if (score > bestScore) {
-                bestScore = score;
-                bestBond = b;
-            }
+            candidates.push({ bond: b, other: otherId, score: score });
         }
+        candidates.sort(function(p, q) { return q.score - p.score; });
 
+        // Wedge or dash: whichever makes the drawing show atom.chirality, as
+        // a molfile reader reads it back (Molecule.wedgeChirality). The R/S
+        // label alone cannot decide it: that depends on which neighbour is
+        // wedged and where the others are drawn. A bond that would leave the
+        // drawing ambiguous is passed over for the next best.
+        var bestBond = null, stereoVal = STEREO_NONE;
+        for (var c = 0; c < candidates.length && !bestBond; c++) {
+            var cand = candidates[c];
+            var volume = global.Molecule.wedgeVolume(mol, atom, function(id) { return id === cand.other ? 1 : 0; });
+            if (Math.abs(volume) < 0.05) continue;
+            bestBond = cand.bond;
+            stereoVal = ((volume < 0 ? '@' : '@@') === atom.chirality) ? STEREO_WEDGE : STEREO_DASH;
+        }
         if (!bestBond) return 0;
-
-        // Determine wedge vs dash.
-        // Convention: '@' (anti-clockwise SMILES) = S, '@@' = R.
-        // Wedge (up) at 'R' centre means the wedged neighbour is on the
-        // viewer side; dash (down) means it's behind.
-        var label = atom.cipLabel || (atom.chirality === '@' ? 'S' : 'R');
-        var stereoVal = (label === 'R') ? STEREO_WEDGE : STEREO_DASH;
         // v1.8.19: write to bond.depictStereo (depiction-only field)
         // INSTEAD of bond.stereo. bond.stereo is read by SmilesWriter
         // for E/Z directional markers (/ and \) — overwriting it would
@@ -169,9 +192,8 @@
         // ImageExport reads bond.depictStereo first, falling back to
         // bond.stereo for backward compatibility (MOL-imported wedges).
         bestBond.depictStereo = stereoVal;
-        // Record which atom is the WIDE end of the wedge so the
-        // depicter knows which way to draw it. atom is the stereo
-        // centre — wide end. We DO NOT mutate bond.atom1 / bond.atom2
+        // Record which atom is the NARROW end of the wedge (the stereo
+        // centre) so the depicter knows which way to draw it. We DO NOT mutate bond.atom1 / bond.atom2
         // because that would break SmilesWriter's directional encoding.
         bestBond.depictStereoFromAtom = atom.id;
         return 1;

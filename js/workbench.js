@@ -184,7 +184,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
             syncWorkbenchModeButtons(_wbView);
         } else {
-            // v2.4.18: boot straight into
+            // v2.4.18: the pathway editor ships separately — boot straight into
             // the molecule/reaction editor as the standalone hero and hide every
             // pathway affordance that lives OUTSIDE the (now-unmounted) pathway
             // section (the section itself is hidden by the Editor-view CSS).
@@ -203,15 +203,8 @@ document.addEventListener('DOMContentLoaded', function() {
             // on FIRST paint, not only after the first user action.
             renderPathwayCanvas();
         }
-        // v2.3.5 (P0-4): no DEFAULT boot molecule. The editor is display:none
-        // until a focus lens opens, so loading a structure here put SMILES +
-        // properties into Editor Output for a molecule the user could see
-        // NOWHERE — the canvas stayed empty while Output showed benzene's
-        // SMILES, so the two panels disagreed and read as a bug. On a
-        // no-deep-link boot we leave the editor empty: Editor Output shows its
-        // empty-state placeholder and the canvas shows the onboarding CTA
-        // (drawEmptyCanvasCta). Deep links (?smiles= / ?input= / ?pathway=)
-        // still load above.
+        // P0-4: starter templates are shortcuts; the document stays empty until chosen.
+        if (!PATHWAY_ENABLED && editor.molecule.isEmpty()) showStarterTemplates();
     });
 });
 
@@ -219,7 +212,7 @@ document.addEventListener('DOMContentLoaded', function() {
 // v2.4.18: hide the pathway affordances that live OUTSIDE #wb-pathway-section
 // (the section itself is hidden by the Editor-view CSS). Inline display:none
 // beats the affordances' class-level display rules, so the hide is bulletproof;
-// the markup stays in the DOM.
+// the markup stays in the DOM so flipping PATHWAY_ENABLED restores it verbatim.
 function hidePathwayAffordances() {
     if (typeof document === 'undefined') return;
     var selectors = [
@@ -351,8 +344,9 @@ function updateStats() {
     var el = document.getElementById('stats');
     if (!el) return;
     var insights = getMoleculeInsights();
-    el.textContent = insights.atoms + ' atoms \u00b7 ' + insights.bonds + ' bonds \u00b7 ' +
-        insights.rings + ' rings \u00b7 ' + insights.formula;
+    el.textContent = insights.atoms + ' atom' + plural(insights.atoms) + ' \u00b7 ' +
+        insights.bonds + ' bond' + plural(insights.bonds) + ' \u00b7 ' +
+        insights.rings + ' ring' + plural(insights.rings) + ' \u00b7 ' + insights.formula;
 }
 
 function outputTextFor(format) {
@@ -392,6 +386,13 @@ function setOutputTab(tab, keepFormat) {
         _activeOutputFormat = _activeOutputTab === 'mol' ? 'mol' : 'smiles';
     }
     var tabs = ['smiles', 'mol', 'image', 'props', 'warnings'];
+    var format = document.getElementById('wb-output-format');
+    if (format) {
+        format.hidden = _activeOutputTab !== 'mol';
+        if (!format.hidden) format.value = _activeOutputFormat;
+    }
+    var actions = document.querySelector('.wb-output-actions');
+    if (actions) actions.classList.toggle('is-text', _activeOutputTab === 'smiles' || _activeOutputTab === 'mol');
     for (var i = 0; i < tabs.length; i++) {
         var id = tabs[i];
         var tabEl = document.getElementById('wb-tab-' + id);
@@ -472,6 +473,7 @@ function renderPropertiesOutput() {
         ['Atoms', insights.atoms],
         ['Bonds', insights.bonds],
         ['Rings', insights.rings],
+        ['Aromatic atoms', insights.aromaticAtoms],
         ['Net Charge', insights.charge],
         ['HBD / HBA', insights.hbd + ' / ' + insights.hba],
         ['Rotatable Bonds', insights.rotatableBonds],
@@ -571,6 +573,7 @@ function applyStructureProperties() {
         return;
     }
     if (editor.saveHistory) editor.saveHistory();
+    if ((mol.name || '') !== name) mol.nameLocked = !!name;
     mol.name = name;
     mol.comment = comment;
     setInputValue('wb-structure-name', name);
@@ -687,6 +690,8 @@ function initWorkbenchUX() {
         _templateRecent = [];
     }
     initWorkbenchDisclosures();
+    var format = document.getElementById('wb-output-format');
+    if (format) format.addEventListener('change', function() { doExport(format.value); });
     bindWorkbenchActions();
     initTemplateDrawer();
     initCommandPalette();
@@ -1225,6 +1230,7 @@ function setMobileInspectorOpen(open) {
   if (open) { inspector.classList.add('wb-inspector-open'); }
   else { inspector.classList.remove('wb-inspector-open'); }
   var toggle = document.querySelector('.wb-mobile-dock [data-wb-action="toggle-inspector"]');
+  if (!PATHWAY_ENABLED) toggle = document.querySelector('.wb-inspect-toggle');
   if (toggle && toggle.setAttribute) {
     toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
@@ -1276,6 +1282,21 @@ function setMobileDockEditorHidden(hidden) {
 
 function initEditorSurfaceEvents() {
     if (!editor || !editor.renderer || !editor.renderer.svg) return;
+    var rail = document.querySelector('#bime-editor .bime-left-rail');
+    if (rail) {
+        rail.setAttribute('aria-orientation', 'horizontal');
+        var more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'wb-more-tools';
+        more.textContent = 'More tools';
+        more.setAttribute('aria-expanded', 'false');
+        more.addEventListener('click', function() {
+            var expanded = rail.closest('#bime-editor').classList.toggle('tools-expanded');
+            more.setAttribute('aria-expanded', String(expanded));
+            more.textContent = expanded ? 'Fewer tools' : 'More tools';
+        });
+        rail.insertBefore(more, rail.lastElementChild);
+    }
     var svg = editor.renderer.svg;
     ['click', 'mouseup', 'keyup', 'touchend'].forEach(function(evName) {
         svg.addEventListener(evName, function() { scheduleWorkbenchUpdate(); });
@@ -5865,24 +5886,22 @@ function getMoleculeInsights() {
         return _insightsCacheValue;
     }
     var q = evaluateLayoutQuality(mol);
-    var warnings = empty ? [] : buildStructureWarnings(mol, q);
+    var membership = empty ? null : SDG.LayoutQuality.ringMembership(mol);
+    var warnings = empty ? [] : buildStructureWarnings(mol, q, membership.atoms);
     var counts = empty ? {} : formulaCountsForMol(mol);
-    var rings = 0;
-    if (!empty && mol.findRings) {
-        try { rings = (mol.findRings(20) || []).length; } catch (e) { rings = 0; }
-    }
     _insightsCacheKey = key;
     _insightsCacheValue = {
         atoms: empty ? 0 : mol.atoms.length,
         bonds: empty ? 0 : mol.bonds.length,
-        rings: rings,
+        rings: empty ? 0 : mol.ringCount(),
+        aromaticAtoms: empty ? 0 : Object.keys(Molecule.perceiveAromaticity(mol)).length,
         charge: empty ? 0 : netCharge(mol),
         formula: empty ? 'No structure' : formulaFromCounts(counts),
         molWeight: empty ? 0 : molecularWeightFromCounts(counts),
         molWeightLabel: empty ? '—' : formatMass(molecularWeightFromCounts(counts)),
         hbd: empty ? 0 : donorCountForMol(mol),
         hba: empty ? 0 : acceptorCountForMol(mol),
-        rotatableBonds: empty ? 0 : rotatableBondCountForMol(mol),
+        rotatableBonds: empty ? 0 : rotatableBondCountForMol(mol, membership.bonds),
         warnings: warnings,
         quality: q,
         qualityLabel: qualityLabel(q, warnings, empty)
@@ -5957,10 +5976,9 @@ function qualityLabel(q, warnings, empty) {
     return 'Clean';
 }
 
-function buildStructureWarnings(mol, q) {
+function buildStructureWarnings(mol, q, ringAtoms) {
     var warnings = [];
     if (!mol) return warnings;
-    var ringAtoms = ringAtomIdSet(mol);
     if (q) {
         if (q.nonFiniteAtoms) warnings.push(q.nonFiniteAtoms + ' atom coordinate issue' + plural(q.nonFiniteAtoms) + '.');
         if (q.invalidBonds) warnings.push(q.invalidBonds + ' invalid bond reference' + plural(q.invalidBonds) + '.');
@@ -6088,9 +6106,8 @@ function acceptorCountForMol(mol) {
     return count;
 }
 
-function rotatableBondCountForMol(mol) {
+function rotatableBondCountForMol(mol, ringBonds) {
     if (!mol || !mol.bonds) return 0;
-    var ringBonds = ringBondIdSet(mol);
     var total = 0;
     for (var i = 0; i < mol.bonds.length; i++) {
         var bond = mol.bonds[i];
@@ -6114,35 +6131,6 @@ function heavyDegree(mol, atomId) {
     return n;
 }
 
-function ringBondIdSet(mol) {
-    var set = {};
-    if (!mol || !mol.findRings) return set;
-    var rings = [];
-    try { rings = mol.findRings(20) || []; } catch (e) { return set; }
-    rings.forEach(function(ring) {
-        var atoms = ring.atoms || ring;
-        for (var i = 0; i < atoms.length; i++) {
-            var a = atoms[i];
-            var b = atoms[(i + 1) % atoms.length];
-            var bond = mol.getBondBetween ? mol.getBondBetween(a, b) : null;
-            if (bond) set[bond.id] = true;
-        }
-    });
-    return set;
-}
-
-function ringAtomIdSet(mol) {
-    var set = {};
-    if (!mol || !mol.findRings) return set;
-    var rings = [];
-    try { rings = mol.findRings(20) || []; } catch (e) { return set; }
-    rings.forEach(function(ring) {
-        var atoms = ring.atoms || ring;
-        for (var i = 0; i < atoms.length; i++) set[atoms[i]] = true;
-    });
-    return set;
-}
-
 function netCharge(mol) {
     var sum = 0;
     for (var i = 0; i < mol.atoms.length; i++) sum += mol.atoms[i].charge || 0;
@@ -6151,6 +6139,8 @@ function netCharge(mol) {
 
 function updateInspector() {
     var insights = getMoleculeInsights();
+    var starters = document.getElementById('wb-starters');
+    if (starters) starters.hidden = !editor.molecule.isEmpty();
     setText('wb-atoms-chip', insights.atoms + ' atom' + plural(insights.atoms));
     setText('wb-bonds-chip', insights.bonds + ' bond' + plural(insights.bonds));
     setText('wb-rings-chip', insights.rings + ' ring' + plural(insights.rings));
@@ -6495,12 +6485,35 @@ function toggleEZWorkbench() {
     scheduleWorkbenchUpdate();
 }
 
+/** Empty-canvas shortcuts share the drawer's templates and insertion behaviour. */
+function showStarterTemplates() {
+    var row = document.querySelector('#bime-editor .bime-main-row');
+    if (!row || document.getElementById('wb-starters')) return;
+    var starters = document.createElement('div');
+    starters.id = 'wb-starters';
+    starters.setAttribute('role', 'group');
+    starters.setAttribute('aria-label', 'Starter templates');
+    ['benzene', 'pyridine', 'benzofuran', 'naphthalene'].forEach(function(name) {
+        starters.appendChild(templateCard(name, _templateDrawerSeq));
+    });
+    bindTemplateGrid(starters);
+    row.appendChild(starters);
+}
+
 function initTemplateDrawer() {
     var search = document.getElementById('wb-template-search');
     var category = document.getElementById('wb-template-category');
     var grid = document.getElementById('wb-template-grid');
     if (search) search.addEventListener('input', scheduleTemplateDrawerRender);
     if (category) category.addEventListener('change', renderTemplateDrawer);
+    bindTemplateGrid(grid);
+    if (typeof Templates !== 'undefined' && Templates.list) {
+        try { setText('wb-template-count', String(Templates.list().length)); } catch (e) {}
+    }
+    if (isWorkbenchPanelExpanded('templates')) renderTemplateDrawer();
+}
+
+function bindTemplateGrid(grid) {
     if (grid && grid.getAttribute('data-wb-template-bound') !== 'true') {
         grid.setAttribute('data-wb-template-bound', 'true');
         grid.addEventListener('click', function(ev) {
@@ -6514,10 +6527,6 @@ function initTemplateDrawer() {
             ev.dataTransfer.effectAllowed = 'copy';
         });
     }
-    if (typeof Templates !== 'undefined' && Templates.list) {
-        try { setText('wb-template-count', String(Templates.list().length)); } catch (e) {}
-    }
-    if (isWorkbenchPanelExpanded('templates')) renderTemplateDrawer();
 }
 
 function scheduleTemplateDrawerRender() {
@@ -6632,6 +6641,7 @@ function renderTemplateThumb(name) {
             width: 144,
             height: 88,
             padding: 8,
+            showAromaticCircles: false,
             background: 'transparent',
             showAtomLabels: true
         });
@@ -6888,13 +6898,8 @@ function renderCommandResults() {
 // transparent) and, for PNG, the resolution scale.
 function publicationExportOptions(extra) {
     var base = (editor && editor._exportOptions) ? editor._exportOptions() : {};
-    var opts = {
-        width: base.width,
-        height: base.height,
-        title: base.title,
-        showHydrogens: base.showHydrogens,
-        publication: true
-    };
+    var opts = Object.assign({}, base, { publication: true });
+    delete opts.showAromaticCircles;
     if (extra) {
         for (var k in extra) { if (extra.hasOwnProperty(k)) opts[k] = extra[k]; }
     }
@@ -6917,13 +6922,14 @@ function stampExportSvg(svg) {
 function runExportPreset(kind) {
     if (!editor || !editor.molecule || editor.molecule.isEmpty()) return;
     var haveIE = (typeof ImageExport !== 'undefined');
+    var display = editor._displayMoleculeForExport ? editor._displayMoleculeForExport() : editor.molecule;
 
     // v2.4.7: journal-standard publication SVG -- white (opaque figure) or
     // transparent (drop onto any page / slide).
     if ((kind === 'pub-svg' || kind === 'pub-svg-transparent') &&
             haveIE && ImageExport.toPublicationSVG && ImageExport.downloadSVG) {
         var transparent = (kind === 'pub-svg-transparent');
-        var svg = ImageExport.toPublicationSVG(editor.molecule,
+        var svg = ImageExport.toPublicationSVG(display,
             publicationExportOptions({ background: transparent ? 'transparent' : '#ffffff' }));
         ImageExport.downloadSVG(stampExportSvg(svg), (editor._exportFilename ? editor._exportFilename('svg') : 'molecule.svg'));
         if (editor.showInfo) editor.showInfo('Downloaded publication SVG' + (transparent ? ' (transparent)' : ''));
@@ -6937,7 +6943,7 @@ function runExportPreset(kind) {
     // v2.4.7: publication-quality transparent PNG (4x; >=1024px enforced by toPNG).
     if (kind === 'png' && haveIE && ImageExport.toPNG && ImageExport.downloadPNG) {
         if (editor.showInfo) editor.showInfo('Exporting transparent PNG...');
-        ImageExport.toPNG(editor.molecule,
+        ImageExport.toPNG(display,
             publicationExportOptions({ background: 'transparent', scale: 4 }))
             .then(function(blob) {
                 ImageExport.downloadPNG(blob, (editor._exportFilename ? editor._exportFilename('png') : 'molecule.png'));
@@ -6954,13 +6960,13 @@ function runExportPreset(kind) {
     }
 
     if (kind === 'compact-svg' && haveIE && ImageExport.toSVG) {
-        var compact = ImageExport.toSVG(editor.molecule, {
+        var compact = ImageExport.toSVG(display, Object.assign(editor._exportOptions(), {
             width: 420,
             height: 260,
             padding: 12,
             background: 'transparent',
             showAtomLabels: true
-        });
+        }));
         var out = document.getElementById('smiles-out');
         if (out) out.value = compact || '';
         setOutputTab('image', true);

@@ -67,17 +67,17 @@ test('A3 _drawReactionCenter paints a dashed amber halo on every bondChange-part
     var src = readRepoFile('editor/Renderer.js');
     var idx = src.indexOf('Renderer.prototype._drawReactionCenter = function');
     var fn = src.substring(idx, idx + 1500);
-    assert.ok(fn.indexOf('#f59e0b') !== -1,         'amber stroke colour');
+    assert.ok(fn.indexOf('st.reactionCentre') !== -1, 'stroked with the style\'s reaction-centre colour');
     assert.ok(fn.indexOf('stroke-dasharray') !== -1, 'dashed stroke');
     assert.ok(fn.indexOf('bime-rc-halo') !== -1,     'is a .bime-rc-halo element');
-    assert.ok(fn.indexOf('this.bondChanges') !== -1, 'reads from this.bondChanges');
+    assert.ok(fn.indexOf('this._bcIndex') !== -1, 'reads the bond changes indexed at render');
 });
 
 test('A4 render() calls _drawReactionCenter when showReactionCenter is on AND bondChanges is non-empty', function () {
     var src = readRepoFile('editor/Renderer.js');
     var idx = src.indexOf('Renderer.prototype.render = function');
     var slice = src.substring(idx, idx + 3000);
-    assert.ok(/this\.showReactionCenter\s*&&\s*this\.bondChanges/.test(slice),
+    assert.ok(/this\.showReactionCenter\s*&&\s*this\._bcIndex/.test(slice),
         'render guards _drawReactionCenter on the toggle + non-empty data');
     assert.ok(slice.indexOf('this._drawReactionCenter()') !== -1,
         'render invokes _drawReactionCenter');
@@ -91,12 +91,14 @@ test('A5 _drawBond overrides stroke colour for cleaved/formed/orderChange/stereo
     // mapping; the actual kind branches must all be present.
     assert.ok(fn.indexOf("if (this.showBondChanges") !== -1,
         '_drawBond guards on this.showBondChanges');
-    assert.ok(fn.indexOf("bc.kind === 'cleaved'") !== -1, 'cleaved branch present');
-    assert.ok(fn.indexOf("bc.kind === 'formed'") !== -1,  'formed branch present');
-    assert.ok(fn.indexOf("bc.kind === 'orderChange'") !== -1, 'orderChange branch present');
-    assert.ok(fn.indexOf("bc.kind === 'stereoChange'") !== -1, 'stereoChange branch present');
-    assert.ok(fn.indexOf('#dc2626') !== -1, 'red for cleaved');
-    assert.ok(fn.indexOf('#16a34a') !== -1, 'green for formed');
+    assert.ok(fn.indexOf("kind === 'cleaved'") !== -1, 'cleaved branch present');
+    assert.ok(fn.indexOf("kind === 'formed'") !== -1,  'formed branch present');
+    assert.ok(fn.indexOf("kind === 'orderChange'") !== -1, 'orderChange branch present');
+    assert.ok(fn.indexOf("kind === 'stereoChange'") !== -1, 'stereoChange branch present');
+    assert.ok(fn.indexOf('st.cleaved') !== -1, 'the style\'s cleaved colour');
+    assert.ok(fn.indexOf('st.formed') !== -1, 'the style\'s formed colour');
+    assert.strictEqual(Molecule.DRAW_STYLE.cleaved, '#dc2626', 'red for cleaved by default');
+    assert.strictEqual(Molecule.DRAW_STYLE.formed, '#16a34a', 'green for formed by default');
 });
 
 // ---------------------------------------------------------------------------

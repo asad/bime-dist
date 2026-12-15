@@ -45,15 +45,21 @@
 
         if (!mol || !atomIds || atomIds.length < 2) return 0;
 
-        var bondedSet = {};
+        // Each atom's place in the molecule (1, 2, ...): the same for the
+        // same molecule whatever was drawn or edited before it.
+        var place = {};
+        for (var fi = 0; fi < mol.atoms.length; fi++) place[mol.atoms[fi].id] = fi + 1;
+
+        var index = {}, n = atomIds.length;
+        var atoms = atomIds.map(function(id, i) { index[id] = i; return mol.getAtom(id); });
+        var bonded = atomIds.map(function() { return []; });
         for (var bi = 0; bi < mol.bonds.length; bi++) {
             var b = mol.bonds[bi];
-            if (atomIds.indexOf(b.atom1) < 0 || atomIds.indexOf(b.atom2) < 0) continue;
-            bondedSet[b.atom1 + ',' + b.atom2] = true;
-            bondedSet[b.atom2 + ',' + b.atom1] = true;
+            var from = index[b.atom1], to = index[b.atom2];
+            if (from === undefined || to === undefined) continue;
+            bonded[Math.min(from, to)].push(Math.max(from, to));
         }
 
-        var n = atomIds.length;
         var fx = new Float64Array(n);
         var fy = new Float64Array(n);
         var EPS = 1e-6;
@@ -62,23 +68,29 @@
             for (var z = 0; z < n; z++) { fx[z] = 0; fy[z] = 0; }
 
             for (var i = 0; i < n; i++) {
-                var ai = mol.getAtom(atomIds[i]);
+                var ai = atoms[i];
                 if (!ai) continue;
                 for (var j = i + 1; j < n; j++) {
-                    var aj = mol.getAtom(atomIds[j]);
+                    var aj = atoms[j];
                     if (!aj) continue;
                     var dx = aj.x - ai.x;
                     var dy = aj.y - ai.y;
                     var d2 = dx * dx + dy * dy;
+                    var linked = bonded[i].indexOf(j) !== -1;
+                    if (!linked && d2 >= minDist * minDist) continue;
                     var d = Math.sqrt(d2);
                     if (d < EPS) {
-                        var phi = (atomIds[i] + atomIds[j]) * 0.5;
+                        // Push stacked atoms apart along a direction set by
+                        // their places in the molecule, not their ids: ids
+                        // keep counting across molecules, so the same
+                        // molecule would otherwise draw differently each time.
+                        var phi = (place[atomIds[i]] + place[atomIds[j]]) * 0.5;
                         dx = Math.cos(phi);
                         dy = Math.sin(phi);
                         d = 1;
                     }
                     var ux = dx / d, uy = dy / d;
-                    if (bondedSet[atomIds[i] + ',' + atomIds[j]]) {
+                    if (linked) {
                         var spring = springC * (d - bondLength);
                         fx[i] += spring * ux;
                         fy[i] += spring * uy;
@@ -96,7 +108,7 @@
 
             var maxDisp = 0;
             for (var k = 0; k < n; k++) {
-                var ak = mol.getAtom(atomIds[k]);
+                var ak = atoms[k];
                 if (!ak) continue;
                 var ddx = fx[k] * stepSize;
                 var ddy = fy[k] * stepSize;

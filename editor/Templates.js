@@ -887,13 +887,13 @@
     // =========================================================================
     Templates.norbornane = function() {
         var atoms = [
-            { symbol: 'C', x: -BL * 0.85, y: 0 },          // 0 bridgehead
-            { symbol: 'C', x: -BL * 0.42, y: -BL * 0.78 },
-            { symbol: 'C', x:  BL * 0.42, y: -BL * 0.78 },
-            { symbol: 'C', x:  BL * 0.85, y: 0 },          // 3 bridgehead
-            { symbol: 'C', x:  BL * 0.42, y:  BL * 0.78 },
-            { symbol: 'C', x: -BL * 0.42, y:  BL * 0.78 },
-            { symbol: 'C', x: 0,           y: -BL * 0.48 } // short bridge
+            { symbol: 'C', x: -BL,        y: 0 },
+            { symbol: 'C', x: -BL * 0.37, y:  BL * 0.35 },
+            { symbol: 'C', x:  BL * 0.37, y:  BL * 0.35 },
+            { symbol: 'C', x:  BL,        y: 0 },
+            { symbol: 'C', x:  BL * 0.48, y:  BL * 1.05 },
+            { symbol: 'C', x: -BL * 0.48, y:  BL * 1.05 },
+            { symbol: 'C', x: 0,          y: -BL * 0.62 }
         ];
         var bonds = [
             { a1: 0, a2: 1, type: SINGLE },
@@ -935,26 +935,21 @@
 
     // =========================================================================
     // Adamantane (cage structure, C10H16, 10 atoms, 12 bonds)
-    // Pre-computed 2D projection of the K4 diamondoid cage. Four bridgehead
-    // carbons sit at the diamond points; each bridgehead pair is connected
-    // through one methylene carbon.
+    // Offset the inner methylenes so none disappear into a straight stroke.
     // =========================================================================
     Templates.adamantane = function() {
-        var r = BL * 1.3;
-        var m = r / 2;
-        var inner = BL * 0.27;
-        var atoms = [
-            { symbol: 'C', x: -m, y: -m },       // 0: A-D methylene
-            { symbol: 'C', x: 0,  y: -r },       // 1: top bridgehead
-            { symbol: 'C', x: 0,  y: -inner },   // 2: top-bottom methylene
-            { symbol: 'C', x: 0,  y: r },        // 3: bottom bridgehead
-            { symbol: 'C', x: -m, y: m },        // 4: C-D methylene
-            { symbol: 'C', x: -r, y: 0 },        // 5: left bridgehead
-            { symbol: 'C', x: 0,  y: inner },    // 6: left-right methylene
-            { symbol: 'C', x: r,  y: 0 },        // 7: right bridgehead
-            { symbol: 'C', x: m,  y: -m },       // 8: A-B methylene
-            { symbol: 'C', x: m,  y: m }         // 9: C-B methylene
-        ];
+        function vertex(radius, angle) {
+            return { symbol: 'C', x: BL * radius * Math.cos(angle), y: BL * radius * Math.sin(angle) };
+        }
+        var atoms = [];
+        atoms[3] = vertex(0, 0);
+        var heads = [1, 7, 5], inner = [2, 9, 4], outer = [8, 6, 0];
+        for (var i = 0; i < 3; i++) {
+            var theta = i * 2 * Math.PI / 3 - Math.PI / 2;
+            atoms[heads[i]] = vertex(1.263, theta);
+            atoms[inner[i]] = vertex(0.68, theta + 0.39);
+            atoms[outer[i]] = vertex(0.91, theta + Math.PI / 3);
+        }
 
         var bonds = [
             { a1: 0, a2: 1, type: SINGLE },

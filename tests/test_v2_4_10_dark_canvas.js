@@ -49,8 +49,10 @@ test('A1 the drawing svg inks via currentColor and takes its colour from --mol-i
 });
 
 test('A2 bonds, the _line/_text defaults and the reaction arrow default to currentColor', function () {
-    assert.ok(/bond\.selected \? SELECT_COLOR : 'currentColor'/.test(RJS), 'unselected bonds ink with currentColor');
-    assert.ok(/var arrowColor = 'currentColor'/.test(RJS), 'the reaction arrow inks with currentColor');
+    // Unless a drawing style sets a bond colour (none by default).
+    assert.ok(/bond\.selected \? SELECT_COLOR : \(st\.bond \|\| 'currentColor'\)/.test(RJS), 'unselected bonds ink with currentColor');
+    assert.ok(/var arrowColor = \(this\.style && this\.style\.bond\) \|\| 'currentColor'/.test(RJS), 'the reaction arrow inks with currentColor');
+    assert.strictEqual(Molecule.DRAW_STYLE.bond, '', 'no bond colour by default');
     assert.ok(/setAttribute\('stroke', stroke \|\| 'currentColor'\)/.test(RJS), '_line stroke defaults to currentColor');
     assert.ok(/setAttribute\('fill', fill \|\| 'currentColor'\)/.test(RJS), '_text fill defaults to currentColor');
     // The old hardcoded #333 ink defaults are gone (only the _NEAR_BLACK lookup keys remain).

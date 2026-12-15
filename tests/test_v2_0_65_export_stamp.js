@@ -61,12 +61,21 @@ test('B1 stampSvg injects <metadata id="bime-stamp"> with BIME version + hash', 
     assert.ok(stamped.indexOf('https://github.com/asad/bime-dist') !== -1);
 });
 
-test('B2 stampSvg injects a bottom-right BIME wordmark + 6-vertex glyph at low opacity', function () {
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" viewBox="0 0 100 60"></svg>';
-    var stamped = ExportStamp.stampSvg(svg);
-    assert.ok(stamped.indexOf('class="bime-watermark"') !== -1, 'watermark group present');
-    assert.ok(stamped.indexOf('opacity="0.55"') !== -1, 'low opacity');
-    assert.ok(stamped.indexOf('>BIME</text>') !== -1, 'BIME wordmark text');
+test('B2 stampSvg adds a footer below the drawing and a faint BioInception logo behind it', function () {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200">' +
+              '<rect width="100%" height="100%" fill="#FFFFFF"/><circle cx="50" cy="30" r="10"/></svg>';
+    var stamped = ExportStamp.stampSvg(svg, { version: '2.0.65' });
+    assert.ok(stamped.indexOf('class="bime-watermark"') !== -1, 'footer band present');
+    assert.ok(stamped.indexOf('BioInception Labs') !== -1 && stamped.indexOf('>BIME</tspan>') !== -1, 'names');
+    assert.ok(stamped.indexOf('class="bime-watermark-logo" opacity="0.07"') !== -1, 'faint logo behind');
+    assert.ok(stamped.indexOf('data:image/png;base64,iVBOR') !== -1, 'logo embedded, no external file');
+    assert.ok(stamped.indexOf('viewBox="0 0 400 219.2"') !== -1, 'the footer adds height, never covers the drawing');
+    var hash = /<bime:fingerprint algo="[^"]+">([0-9a-f]+)</.exec(stamped)[1].toUpperCase();
+    var code = hash.slice(0, 4) + '-' + hash.slice(4, 8) + '-' + hash.slice(8, 12);
+    assert.ok(stamped.indexOf('>' + code + '</tspan>') !== -1, 'the printed fingerprint is the recorded one');
+    // The faint logo sits behind the drawing: after the background, before the circle.
+    assert.ok(stamped.indexOf('bime-watermark-logo') < stamped.indexOf('<circle'), 'drawn first');
+    assert.strictEqual(ExportStamp.unstampSvg(stamped), svg, 'unstamping restores the drawing exactly');
 });
 
 test('B3 stampSvg is idempotent — restamping replaces the existing block', function () {
@@ -97,14 +106,18 @@ test('B5 stampSvg with watermark:false skips the wordmark but keeps the metadata
 // ---------------------------------------------------------------------------
 // C. stampText — MOL / SDF / RXN / SMILES / generic
 // ---------------------------------------------------------------------------
-test('C1 stampText on MOL prepends a BIME-STAMP-BEGIN/END comment block', function () {
-    var mol = '  BIME    05252611:30  2D\n\n  3  2  0\n...';
-    var stamped = ExportStamp.stampText('mol', mol);
-    assert.ok(/^# BIME-STAMP-BEGIN/.test(stamped), 'stamp at the top');
-    assert.ok(stamped.indexOf('# BIME-STAMP-END') !== -1);
-    assert.ok(stamped.indexOf('# Version:') !== -1);
-    assert.ok(stamped.indexOf('# Copyright:') !== -1);
-    assert.ok(stamped.indexOf(mol) !== -1, 'original MOL content preserved');
+test('C1 stampText on MOL writes the stamp on the header comment line, so the file stays valid', function () {
+    var mol = 'Ethanol\n  BIME    05252611302D\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\nM  END\n';
+    var stamped = ExportStamp.stampText('mol', mol, { version: '3.0.3' });
+    var lines = stamped.split('\n');
+    assert.strictEqual(lines[0], 'Ethanol', 'name line untouched');
+    assert.ok(/^BIME 3\.0\.3 \| BioInception Labs \| [a-z0-9]+:[0-9a-f]{16}$/.test(lines[2]), lines[2]);
+    assert.ok(lines[2].length <= 80);
+    assert.strictEqual(lines.slice(3).join('\n'), mol.split('\n').slice(3).join('\n'), 'structure untouched');
+    assert.strictEqual(stamped.indexOf('#'), -1, 'nothing a molfile reader would choke on');
+    // A comment the file already had is kept, with the stamp after it when it fits.
+    var own = ExportStamp.stampText('mol', mol.replace('\n\n  3', '\nRHEA:release=143\n  3'), { version: '3.0.3' });
+    assert.ok(/^RHEA:release=143 \| BIME 3\.0\.3 \| BioInception Labs/.test(own.split('\n')[2]));
 });
 
 test('C2 stampText on SMILES appends the stamp BELOW the SMILES (first line stays clean)', function () {
@@ -113,16 +126,21 @@ test('C2 stampText on SMILES appends the stamp BELOW the SMILES (first line stay
     var firstLine = stamped.split('\n')[0];
     assert.strictEqual(firstLine, 'c1ccccc1', 'first line is the bare SMILES');
     assert.ok(stamped.indexOf('# BIME-STAMP-BEGIN') !== -1, 'stamp present below');
+    var again = ExportStamp.stampText('smi', stamped);
+    assert.strictEqual(again.split('\n')[0], smi);
+    assert.strictEqual(again.split('# BIME-STAMP-BEGIN').length, 2);
 });
 
-test('C3 stampText is idempotent — restamping replaces the block', function () {
+test('C3 stampText is idempotent — restamping replaces the stamp', function () {
     var rxn = '$RXN\n\n  BIME    1.0\n\n  1  1\n';
-    var once  = ExportStamp.stampText('rxn', rxn);
-    var twice = ExportStamp.stampText('rxn', once);
-    var beginCount = (twice.match(/# BIME-STAMP-BEGIN/g) || []).length;
-    var endCount   = (twice.match(/# BIME-STAMP-END/g)   || []).length;
-    assert.strictEqual(beginCount, 1, 'exactly one BEGIN marker');
-    assert.strictEqual(endCount,   1, 'exactly one END marker');
+    var once  = ExportStamp.stampText('rxn', rxn, { version: '3.0.3' });
+    var twice = ExportStamp.stampText('rxn', once, { version: '3.0.3' });
+    assert.strictEqual(twice.split('\n')[0], '$RXN', 'the file still starts with its header');
+    assert.strictEqual((twice.match(/BioInception Labs/g) || []).length, 1, 'exactly one stamp');
+    assert.strictEqual(twice, once, 'same content, same stamp');
+    // A file stamped by an earlier release, with the leading block, is cleaned up.
+    var legacy = '# BIME-STAMP-BEGIN\n# Project:     BIME\n# BIME-STAMP-END\n' + rxn;
+    assert.strictEqual(ExportStamp.stampText('rxn', legacy, { version: '3.0.3' }), once);
 });
 
 test('C4 stampText hash is computed over the UN-stamped content (verifiable by stripping)', function () {
@@ -179,8 +197,9 @@ test('E1 bime export --format svg emits a stamped SVG by default', function () {
 test('E2 bime export --format mol emits a stamped MOL by default', function () {
     var r = runCli(['export', 'Cc1ccccc1', '--format', 'mol']);
     assert.strictEqual(r.code, 0);
-    assert.ok(/^# BIME-STAMP-BEGIN/.test(r.stdout),
-        'mol output starts with a BIME stamp');
+    assert.ok(/^BIME \S+ \| BioInception Labs \| /.test(r.stdout.split('\n')[2]),
+        'mol output carries the BIME stamp on its comment line');
+    assert.ok(/V2000\s*$/.test(r.stdout.split('\n')[3]), 'and is still a valid molfile');
 });
 
 test('E3 bime export --no-stamp opt-out drops the stamp', function () {

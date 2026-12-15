@@ -23,7 +23,7 @@
     align-items: start;
 }
 .wb-main.is-pathway-open,
-.wb-main:has(#wb-pathway-section:not([hidden])) {
+.wb-main:has(#wb-pathway-section:not([hidden])):not(.wb-view-editor) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
         "modebar"
@@ -246,39 +246,27 @@
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 .wb-editor-wrap #bime-editor { width: 100% !important; height: var(--wb-editor-height) !important; min-height: 440px !important; }
-.wb-editor-wrap .me-container,
-.wb-editor-wrap .me-draw-area,
-.wb-editor-wrap svg { background: var(--color-bg); }
-.wb-editor-wrap .bime-atom-bar {
-    background: linear-gradient(180deg, var(--color-bg), var(--color-surface)) !important;
-    gap: 0.28rem !important;
-}
-.wb-editor-wrap .bime-atom-label {
-    color: var(--color-primary) !important;
-    font-size: 0.68rem !important;
-    padding-right: 0.25rem !important;
-}
+.wb-editor-wrap { container: editor / inline-size; }
+.wb-editor-wrap svg[role="img"] { background: var(--color-bg); }
 .wb-editor-wrap .bime-atom-btn {
-    min-width: 32px !important;
-    height: 30px !important;
-    border-radius: 7px !important;
+    flex: none;
+    min-width: 32px;
+    height: 32px;
+    border-radius: 5px;
+    font-size: 14px;
 }
-.wb-editor-wrap .bime-btn[data-tool-id="select"] {
-    min-width: 86px;
-    font-weight: 750;
+.wb-editor-wrap .bime-atom-label,
+.wb-editor-wrap .bime-group-label {
+    font: 600 11px var(--font-sans);
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--color-text-muted);
+    writing-mode: horizontal-tb;
+    transform: none;
+    margin: 0;
+    padding: 0 6px;
 }
-.wb-editor-wrap .bime-btn[data-tool-id="select"] svg {
-    width: 18px;
-    height: 18px;
-}
-.wb-editor-wrap .bime-btn[data-tool-id="autolayout"] {
-    min-width: 98px;
-    font-weight: 700;
-}
-.wb-editor-wrap .bime-btn[data-tool-id="autolayout"] svg {
-    width: 18px;
-    height: 18px;
-}
+.wb-editor-wrap .bime-atom-label { color: var(--color-primary); }
 .wb-editor-wrap .bime-group-info {
     display: none !important;
 }
@@ -341,187 +329,177 @@
     display: flex !important;
 }
 
-/* Keep the workbench chrome consistent at every viewport width. */
-.wb-editor-wrap .bime-toolbar-area {
-    gap: 0 !important;
-    background: var(--color-surface) !important;
-}
+/* Size the controls against the editor, not the surrounding window. */
+.wb-editor-wrap .bime-toolbar-area,
+.wb-editor-wrap .bime-left-rail { background: var(--color-surface) !important; }
 .wb-editor-wrap .bime-toolbar-row-1 {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    align-items: stretch !important;
-    align-content: flex-start !important;
-    gap: 0 !important;
-}
-.wb-editor-wrap .bime-atom-bar {
-    flex: 0 1 auto !important;
-    justify-content: flex-start;
-    max-width: 100%;
     flex-wrap: nowrap !important;
+    align-items: center !important;
+}
+.wb-editor-wrap :is(.bime-atom-bar, .bime-toolbar, .bime-left-rail) {
+    padding: 5px 8px !important;
+    gap: 4px !important;
+    flex-wrap: nowrap !important;
+}
+.wb-editor-wrap :is(.bime-atom-bar, .bime-toolbar) {
     overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
     scrollbar-width: thin;
-    padding: 0.5rem 0.65rem !important;
-    border-right: 1px solid var(--color-border) !important;
-    border-bottom: 0 !important;
-}
-.wb-editor-wrap .bime-atom-label {
-    flex: 0 0 auto;
-    min-width: 48px;
-}
-.wb-editor-wrap .bime-atom-btn {
-    flex: 0 0 auto;
-}
-.wb-editor-wrap .bime-toolbar-row-1 > .bime-toolbar {
-    flex: 0 1 auto !important;
-    max-width: 100%;
-    overflow-x: auto;
     overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: thin;
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 0.4rem !important;
-    padding: 0.45rem 0.55rem !important;
-    border-top: 0 !important;
-    background: var(--color-surface) !important;
+    min-width: 0;
 }
-.wb-editor-wrap .bime-toolbar-row-1 > .bime-toolbar .bime-group {
-    flex: 0 0 auto;
-}
-.wb-editor-wrap .bime-toolbar-row-2 {
-    flex: 1 1 auto !important;
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 0.4rem !important;
-    padding: 0.45rem 0.55rem !important;
-    border-top: 0 !important;
-    background: var(--color-surface) !important;
-}
-.wb-editor-wrap .bime-toolbar-row-2 {
-    border-top: 1px solid var(--color-border) !important;
-}
-.wb-editor-wrap .bime-toolbar .bime-group {
-    min-height: 34px;
-    overflow: hidden;
-    border: 1px solid var(--color-border) !important;
-    border-radius: 8px;
-    background: var(--color-bg);
-}
-.wb-editor-wrap .bime-toolbar .bime-group + .bime-group {
-    border-left: 1px solid var(--color-border) !important;
-}
-.wb-editor-wrap .bime-toolbar .bime-group-label {
-    writing-mode: horizontal-tb !important;
-    transform: none !important;
-    min-width: auto;
-    padding: 0 0.5rem !important;
-    margin: 0 !important;
-    border-right: 1px solid var(--color-border);
-    background: var(--color-surface);
-    font-size: 0.62rem !important;
-    line-height: 1 !important;
-}
-.wb-editor-wrap .bime-toolbar .bime-btn {
-    height: 34px !important;
-    min-width: 34px !important;
-    padding: 0 0.55rem !important;
-}
-.wb-editor-wrap .bime-toolbar-row-2 .bime-group {
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: thin;
-}
-.wb-editor-wrap .bime-toolbar-row-2 .bime-group[data-group="edit"] .bime-btn {
-    flex: 0 0 auto;
-    min-width: 44px !important;
-}
-.wb-editor-wrap .bime-toolbar-row-2 .bime-group[data-group="edit"] .bime-btn[data-tool-id="select"] {
-    min-width: 104px !important;
-}
-.wb-editor-wrap .bime-toolbar-row-2 .bime-btn[data-tool-id="autolayout"] {
-    flex: 0 0 auto;
-    min-width: 106px !important;
-}
-.wb-editor-wrap .bime-main-row {
-    flex-direction: column !important;
+.wb-editor-wrap .bime-atom-bar { flex: none !important; max-width: 100%; background: transparent !important; }
+.wb-editor-wrap .bime-toolbar-row-1 > .bime-toolbar { flex: 1 !important; }
+.wb-editor-wrap .bime-toolbar-row-2 { background: var(--color-bg); }
+.wb-editor-wrap .bime-main-row { flex-direction: column !important; position: relative; }
+.wb-editor-wrap :is(.bime-left-rail, .bime-left-rail-top, .bime-left-rail-bottom) {
+    flex-direction: row !important;
+    align-items: center !important;
+    overflow: visible !important;
 }
 .wb-editor-wrap .bime-left-rail {
-    display: flex !important;
-    flex-direction: row !important;
-    align-items: center !important;
     width: 100% !important;
-    min-height: 42px !important;
-    padding: 0.35rem 0.55rem !important;
-    gap: 0.4rem !important;
-    border-right: 0 !important;
+    border: 0 !important;
     border-bottom: 1px solid var(--color-border) !important;
-    background: var(--color-surface) !important;
-    overflow: visible !important;
 }
-.wb-editor-wrap .bime-left-rail-top,
-.wb-editor-wrap .bime-left-rail-bottom {
-    display: flex !important;
+.wb-editor-wrap .bime-left-rail-top { flex-wrap: wrap; min-width: 0; }
+.wb-editor-wrap .bime-left-rail-bottom { margin-left: auto; border: 0; padding: 0; }
+.wb-more-tools { display: none; }
+.wb-editor-wrap .bime-group {
     flex-direction: row !important;
-    align-items: center !important;
-    min-height: 0 !important;
-    overflow: visible !important;
-    border-top: 0 !important;
+    flex: none;
+    gap: 2px;
     padding: 0 !important;
-}
-.wb-editor-wrap .bime-left-rail-top {
-    flex: 1 1 auto !important;
-}
-.wb-editor-wrap .bime-left-rail-bottom {
-    flex: 0 0 auto !important;
-    margin-left: auto !important;
-}
-.wb-editor-wrap .bime-left-rail .bime-group {
-    display: flex !important;
-    flex-direction: row !important;
-    align-items: center !important;
-    gap: 0 !important;
     margin: 0 !important;
-    padding: 0 !important;
-    border: 1px solid var(--color-border) !important;
-    border-radius: 8px;
-    background: var(--color-bg);
-    overflow: visible;
+    border: 0 !important;
+    align-items: center;
 }
-.wb-editor-wrap .bime-left-rail .bime-group + .bime-group {
-    margin-left: 0.4rem !important;
-    padding-top: 0 !important;
-    border-top: 1px solid var(--color-border) !important;
+.wb-editor-wrap .bime-group + .bime-group {
+    border-left: 1px solid var(--color-border) !important;
+    margin-left: 4px !important;
+    padding-left: 6px !important;
 }
-.wb-editor-wrap .bime-left-rail .bime-group-label {
-    display: inline-flex !important;
-    writing-mode: horizontal-tb !important;
-    transform: none !important;
-    align-self: stretch !important;
-    align-items: center !important;
-    padding: 0 0.45rem !important;
-    margin: 0 !important;
-    border-right: 1px solid var(--color-border);
-    background: var(--color-surface);
-    font-size: 0.62rem !important;
-}
-.wb-editor-wrap .bime-left-rail .bime-btn,
-.wb-editor-wrap .bime-left-rail .bime-btn-action {
+.wb-editor-wrap .bime-btn {
+    padding: 0 8px !important;
+    min-width: 33px !important;
     width: auto !important;
-    min-width: 36px !important;
-    height: 32px !important;
+    height: 33px !important;
     margin: 0 !important;
-    padding: 0 0.5rem !important;
-    border-radius: 0 !important;
+    justify-content: center;
+    gap: 5px;
+    border-radius: 5px;
+    font: 500 12px var(--font-sans);
 }
-.wb-editor-wrap .bime-left-rail .bime-btn .bime-lbl {
-    display: inline !important;
-    margin-left: 0.25rem;
+.wb-editor-wrap .bime-btn svg:first-child { width: 17px; height: 17px; }
+.wb-editor-wrap .bime-btn.active,
+.wb-editor-wrap .bime-atom-btn.active {
+    background: #08796e !important;
+    color: white !important;
 }
-.wb-editor-wrap .bime-left-rail-bottom .bime-btn .bime-lbl {
-    display: none !important;
+.wb-editor-wrap .bime-btn.active svg { stroke: currentColor; }
+.wb-editor-wrap .bime-btn[data-tool-id="autolayout"] {
+    font-weight: 650;
+    background: var(--color-primary-light);
+}
+.wb-editor-wrap [data-group="view"] .bime-btn:is([data-tool-id="ciprs"], [data-tool-id="cipez"], [data-tool-id="toggleh"], [data-tool-id="togglearo"]) svg,
+.wb-editor-wrap :is([data-group="charge"], [data-group="file"]) .bime-lbl,
+.wb-editor-wrap .bime-btn:is([data-tool-id="undo"], [data-tool-id="redo"], [data-tool-id="shortcuts"], [data-tool-id="zoomin"], [data-tool-id="zoomout"], [data-tool-id="zoomfit"]) .bime-lbl,
+.wb-editor-wrap .bime-left-rail :is([data-group="rings"], [data-group="draw"], [data-group="custom"]) .bime-group-label { display: none !important; }
+.wb-editor-wrap .bime-left-rail .bime-group-label { display: flex !important; }
+.wb-editor-wrap .bime-left-rail-top .bime-btn .bime-lbl { display: inline; }
+.wb-editor-wrap .bime-left-rail-top .bime-btn { gap: 5px; border-radius: 5px; }
+.wb-editor-wrap .bime-left-rail .bime-rings-flyout {
+    top: calc(100% + 5px);
+    left: 0;
+    margin: 0;
+}
+.wb-editor-wrap .bime-rings-flyout .bime-btn { padding: 0 6px !important; }
+.wb-editor-wrap .bime-rings-flyout .bime-lbl { display: none !important; }
+.wb-editor-wrap :is(.bime-btn, .bime-atom-btn):focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+}
+@container editor (max-width: 1160px) {
+    .wb-editor-wrap .bime-group-label,
+    .wb-editor-wrap .bime-left-rail .bime-group-label,
+    .wb-editor-wrap .bime-atom-label { display: none !important; }
+    .wb-editor-wrap .bime-btn { padding: 0 6px !important; }
+}
+@container editor (max-width: 1060px) {
+    .wb-editor-wrap .bime-left-rail-top [data-group="markush"] .bime-lbl,
+    .wb-editor-wrap .bime-btn[data-tool-id="clear"] .bime-lbl,
+    .wb-editor-wrap .bime-group[data-group="bonds"] .bime-lbl,
+    .wb-editor-wrap .bime-left-rail [data-group="annotate"] .bime-lbl { display: none; }
+    .wb-editor-wrap .bime-atom-bar { gap: 2px !important; }
+    .wb-editor-wrap .bime-left-rail-top .bime-group { gap: 0; }
+}
+@container editor (max-width: 835px) {
+    .wb-editor-wrap .bime-toolbar-row-1 { flex-wrap: wrap !important; }
+    .wb-editor-wrap .bime-atom-bar {
+        flex: 0 0 100% !important;
+        border-right: none !important;
+        border-bottom: 1px solid var(--color-border);
+        gap: 4px !important;
+    }
+    .wb-editor-wrap .bime-atom-label { display: flex !important; }
+    .wb-editor-wrap .bime-group[data-group="bonds"] .bime-lbl { display: inline; }
+    .wb-editor-wrap .bime-btn[data-tool-id="delete"] .bime-lbl { display: none; }
+    .wb-editor-wrap .bime-left-rail-top [data-group="markush"] .bime-lbl,
+    .wb-editor-wrap .bime-left-rail-top [data-group="reaction"] :not([data-tool-id="rdtautomap"]) > .bime-lbl { display: none; }
+}
+@container editor (max-width: 710px) {
+    .wb-editor-wrap .wb-more-tools {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 8px;
+        height: 44px;
+        min-width: 88px;
+        border-radius: 5px;
+        border: 0;
+        background: transparent;
+        font: 600 12px var(--font-sans);
+        color: var(--color-text);
+    }
+    .wb-editor-wrap .wb-more-tools[aria-expanded="true"] { background: var(--color-primary-light); }
+    #bime-editor:not(.tools-expanded) :is([data-group="markush"], [data-group="annotate"], [data-group="reaction"], [data-group="charge"]),
+    #bime-editor:not(.tools-expanded) [data-group="edit"] .bime-btn:is([data-tool-id="panmol"], [data-tool-id="clear"], [data-tool-id="shortcuts"]),
+    #bime-editor:not(.tools-expanded) [data-group="view"] .bime-btn:not([data-tool-id="autolayout"], [data-tool-id="zoomfit"]) {
+        display: none !important;
+    }
+    #bime-editor:not(.tools-expanded) .bime-atom-bar [data-atom-symbol]:nth-of-type(n+7),
+    #bime-editor:not(.tools-expanded) .bime-atom-bar [aria-haspopup="menu"],
+    #bime-editor .bime-atom-bar span { display: none !important; }
+    #bime-editor .bime-atom-btn { flex: 1 0 44px; }
+    #bime-editor .bime-toolbar .bime-group { margin: 0 !important; padding: 0 !important; gap: 0; }
+    #bime-editor .bime-toolbar .bime-btn { flex: 1 0 44px; }
+    #bime-editor .bime-toolbar-row-2 [data-tool-id="select"] .bime-lbl,
+    #bime-editor .bime-toolbar-row-2 [data-tool-id="autolayout"] .bime-lbl { display: none; }
+    #bime-editor:not(.tools-expanded) .bime-toolbar .bime-group { flex: auto; }
+    #bime-editor.tools-expanded :is(.bime-atom-bar, .bime-left-rail, .bime-toolbar) { flex-wrap: wrap !important; }
+    #bime-editor.tools-expanded .bime-left-rail-top { flex: 1 0 100% !important; }
+    #bime-editor.tools-expanded .bime-toolbar .bime-group { flex-wrap: wrap; flex: auto; max-width: 100%; }
+    #bime-editor.tools-expanded .bime-toolbar-row-2 .bime-group { flex-basis: 100%; border: 0 !important; }
+    .wb-main.wb-view-editor #bime-editor.tools-expanded { height: auto !important; }
+    .wb-main.wb-view-editor #bime-editor.tools-expanded .bime-draw-area { min-height: max(305px, 40dvh); }
+    #bime-editor.tools-expanded #wb-starters { display: none; }
+    .wb-editor-wrap .bime-group[data-group="bonds"] .bime-lbl,
+    .wb-editor-wrap .bime-group[data-group="edit"] :not([data-tool-id="select"]) > .bime-lbl,
+    .wb-editor-wrap .bime-left-rail-top .bime-group .bime-lbl,
+    .wb-editor-wrap .bime-atom-label { display: none !important; }
+    .wb-editor-wrap .bime-group[data-group="view"] .bime-lbl,
+    .wb-editor-wrap .bime-btn[data-tool-id="select"] .bime-lbl { display: inline; }
+    .wb-editor-wrap .bime-left-rail .bime-btn,
+    .wb-editor-wrap .bime-toolbar .bime-btn,
+    .wb-editor-wrap .bime-atom-btn { min-width: 44px !important; height: 44px !important; }
+    .wb-editor-wrap .bime-left-rail-top .bime-rings-flyout { left: -95px; }
+    .wb-editor-wrap .bime-left-rail .bime-group { flex-shrink: 1; flex-wrap: wrap; }
+    .wb-editor-wrap .bime-toolbar .bime-btn svg:first-child,
+    .wb-editor-wrap .bime-left-rail .bime-btn svg:first-child { width: 19px; height: 19px; }
+    .wb-editor-wrap :is(.bime-toolbar, .bime-left-rail, .bime-atom-bar) { padding: 2px 4px !important; gap: 1px !important; }
+}
+@container editor (max-width: 327px) {
+    #bime-editor:not(.tools-expanded) :is([data-tool-id="new"], [data-tool-id="move"]),
+    #bime-editor:not(.tools-expanded) .bime-atom-bar [data-atom-symbol]:nth-of-type(6) { display: none !important; }
 }
 
 /* Editor Output inline action bar (Format / Copy / Validate / Clear) */
@@ -1099,34 +1077,6 @@
     }
     .wb-modebar-label { flex: 1 1 100%; padding: 0.1rem 0.3rem 0; }
     .wb-main.wb-view-editor .wb-editor-wrap #bime-editor { min-height: 62dvh !important; }
-    .wb-editor-wrap .bime-atom-bar {
-        flex: 1 1 100% !important;
-        justify-content: flex-start;
-        padding: 0.4rem !important;
-        border-right: 0 !important;
-        border-bottom: 1px solid var(--color-border) !important;
-    }
-    .wb-editor-wrap .bime-toolbar-row-1 > .bime-toolbar {
-        flex: 1 1 100% !important;
-        min-height: 30px !important;
-    }
-    .wb-editor-wrap .bime-toolbar-row-2 {
-        justify-content: flex-start;
-    }
-    .wb-editor-wrap .bime-toolbar .bime-btn {
-        height: 44px !important;
-        min-width: 44px !important;
-    }
-    .wb-editor-wrap .bime-toolbar-row-2 .bime-group[data-group="edit"] .bime-btn[data-tool-id="select"] {
-        min-width: 92px !important;
-    }
-    .wb-editor-wrap .bime-toolbar-row-2 .bime-group[data-group="edit"] .bime-btn[data-tool-id="select"] .bime-lbl {
-        display: inline !important;
-    }
-    .wb-editor-wrap .bime-toolbar-row-2 .bime-btn[data-tool-id="autolayout"] {
-        min-width: 44px !important;
-    }
-    .wb-editor-wrap #bime-editor { min-height: 420px !important; }
     /* v2.3.6 (P0-6): full-screen lens SHEET on narrow viewports. On a phone the
        node-anchored floating overlay (positionStructureLens) covered the node,
        overflowed, and offered no on-screen exit (Esc is unavailable on a touch
@@ -1304,213 +1254,148 @@
     .wb-mobile-dock .wb-btn { flex: 1 1 0; min-height: 44px; padding: 0.35rem 0.25rem; font-size: 0.72rem; }
 }
 
-/* Keep the dark-theme workbench readable after responsive toolbar rules. */
-[data-theme="dark"] .wb-modebar,
-[data-theme="dark"] .wb-editor-wrap,
-[data-theme="dark"] .wb-editor-wrap .me-container,
-[data-theme="dark"] .wb-editor-wrap .bime-toolbar-area,
-[data-theme="dark"] .wb-editor-wrap .bime-atom-bar,
-[data-theme="dark"] .wb-editor-wrap .bime-toolbar-row-1 > .bime-toolbar,
-[data-theme="dark"] .wb-editor-wrap .bime-toolbar-row-2,
-[data-theme="dark"] .wb-editor-wrap .bime-left-rail {
-    background: #f4f9fd !important;
-    border-color: #c4d5e6 !important;
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-editor-wrap {
-    background: #eef6fb !important;
-    border-color: #9fb7cf !important;
-}
-/* v2.4.10: the editor DRAWING surface (.me-draw-area + svg[role="img"]) is no
-   longer forced to the light sheet in dark mode — the dark-canvas rule below now
-   governs it. The export preview, template thumbnails and pathway canvas keep the
-   light sheet (their colours are not yet dark-themed). */
-[data-theme="dark"] .wb-output-image,
-[data-theme="dark"] .wb-template-thumb,
-[data-theme="dark"] .wb-pathway-canvas-wrap,
-[data-theme="dark"] .wb-pathway-canvas {
-    background: #f7fbff !important;
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-editor-wrap svg .bime-mol-name {
-    fill: #102033 !important;
-}
-/* v2.4.10: TRUE DARK drawing canvas (opt-in via dark mode). The editor canvas
-   inks its bonds, default labels and arrows with `currentColor` (Renderer
-   _line / _text + bond / arrow + the near-black atom labels), so a single
-   `color` swap re-themes the whole depiction with no re-render. Light pins the
-   ink to #333 on the paper-white surface (unchanged); dark uses a light ink on a
-   dark surface and drives --color-bg dark so the atom-label knockout rects match.
-   `svg[role="img"]` is the DRAWING SVG only (toolbar icon SVGs are untouched);
-   saturated CPK heteroatom colours + the teal selection / highlight stay. */
+/* Keep drawing ink independent of toolbar icons and exported artwork. */
+.wb-editor-wrap .bime-draw-area { color-scheme: light; }
 .wb-editor-wrap svg[role="img"] { --mol-ink: #333; }
 [data-theme="dark"] .wb-editor-wrap svg[role="img"] {
+    color-scheme: dark;
     --color-bg: #101c2e;
     --mol-ink: #cbd5e1;
 }
-[data-theme="dark"] .wb-editor-wrap .bime-group,
-[data-theme="dark"] .wb-editor-wrap .bime-left-rail .bime-group,
-[data-theme="dark"] .wb-editor-wrap .bime-atom-btn {
-    background: #ffffff !important;
-    border-color: #c4d5e6 !important;
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-modebar-label,
-[data-theme="dark"] .wb-mode-btn,
-[data-theme="dark"] .wb-editor-wrap .bime-group-label,
-[data-theme="dark"] .wb-editor-wrap .bime-atom-label,
-[data-theme="dark"] .wb-editor-wrap .bime-btn {
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-editor-wrap .bime-group-label {
-    background: #eef6fb !important;
-    border-color: #c4d5e6 !important;
-}
-[data-theme="dark"] .wb-editor-wrap .bime-btn svg {
-    stroke: #0d9488 !important;
-}
-[data-theme="dark"] .wb-mode-btn[aria-pressed="true"],
-[data-theme="dark"] .wb-editor-wrap .bime-btn.active {
-    background: #0d9488 !important;
-    border-color: #0d9488 !important;
-    color: #ffffff !important;
-}
-[data-theme="dark"] .wb-mode-btn[aria-pressed="true"] svg,
-[data-theme="dark"] .wb-editor-wrap .bime-btn.active svg {
-    stroke: #ffffff !important;
-}
-[data-theme="dark"] .wb-output-shell {
-    background: #f8fbff !important;
-    border-color: #c4d5e6 !important;
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-output-head {
-    background: #f1f7fb !important;
-    border-color: #c4d5e6 !important;
-}
-[data-theme="dark"] .wb-tab {
-    color: #334155 !important;
-}
-[data-theme="dark"] .wb-tab[aria-selected="true"] {
-    background: #e6fffb !important;
-    color: #0f766e !important;
-}
-[data-theme="dark"] .wb-ta {
-    background: #ffffff !important;
-    border-color: #c4d5e6 !important;
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-output-shell .wb-stats,
-[data-theme="dark"] .wb-output-shell .wb-output-muted,
-[data-theme="dark"] .wb-output-shell .wb-prop-k {
-    color: #475569 !important;
-}
-[data-theme="dark"] .wb-output-shell .wb-stats strong,
-[data-theme="dark"] .wb-output-shell .wb-prop-v {
-    color: #102033 !important;
-}
-[data-theme="dark"] .wb-section-label {
-    color: #e4edf7 !important;
-}
-
+[data-theme="dark"] .wb { --wb-paper: #f7fbff; --wb-tool-ink: #5ed7c6; }
 @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .wb-modebar,
-    :root:not([data-theme="light"]) .wb-editor-wrap,
-    :root:not([data-theme="light"]) .wb-editor-wrap .me-container,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-toolbar-area,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-atom-bar,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-toolbar-row-1 > .bime-toolbar,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-toolbar-row-2,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-left-rail {
-        background: #f4f9fd !important;
-        border-color: #c4d5e6 !important;
-        color: #102033 !important;
-    }
-    :root:not([data-theme="light"]) .wb-editor-wrap {
-        background: #eef6fb !important;
-        border-color: #9fb7cf !important;
-    }
-    :root:not([data-theme="light"]) .wb-output-image,
-    :root:not([data-theme="light"]) .wb-template-thumb,
-    :root:not([data-theme="light"]) .wb-pathway-canvas-wrap,
-    :root:not([data-theme="light"]) .wb-pathway-canvas {
-        background: #f7fbff !important;
-        color: #102033 !important;
-    }
-    /* v2.4.10: OS-dark (no explicit theme) also gets the true dark drawing canvas
-       — the editor svg / .me-draw-area are freed from the light sheet above and
-       themed via the same custom properties the explicit-toggle path uses. */
     :root:not([data-theme="light"]) .wb-editor-wrap svg[role="img"] {
+        color-scheme: dark;
         --color-bg: #101c2e;
         --mol-ink: #cbd5e1;
     }
-    :root:not([data-theme="light"]) .wb-editor-wrap svg .bime-mol-name {
-        fill: #102033 !important;
+    :root:not([data-theme="light"]) .wb { --wb-paper: #f7fbff; --wb-tool-ink: #5ed7c6; }
+}
+/* Only adjust built-in label colours on the live canvas. */
+.wb-editor-wrap .bime-draw-area text[fill="#2563eb"] { fill: light-dark(#2563eb, #8bbdff); }
+.wb-editor-wrap .bime-draw-area text[fill="#dc2626"] { fill: light-dark(#dc2626, #ff928c); }
+.wb-editor-wrap .bime-draw-area text[fill="#9333ea"] { fill: light-dark(#9333ea, #d7a3ff); }
+.wb-editor-wrap .bime-draw-area text[fill="#7c3aed"] { fill: light-dark(#7c3aed, #bca8ff); }
+.wb-editor-wrap .bime-draw-area text[fill="#16a34a"] { fill: light-dark(#087f35, #76db94); }
+.wb-editor-wrap .bime-draw-area text[fill="#ca8a04"] { fill: light-dark(#8a6000, #f9cf66); }
+.wb-editor-wrap .bime-draw-area text[fill="#ea580c"] { fill: light-dark(#bc420a, #ffa469); }
+.wb-editor-wrap .bime-draw-area rect:has(+ :is(.bime-mol-name, .bime-note)) { fill: var(--color-bg); }
+.wb :is(.wb-output-image,.wb-template-thumb,.wb-pathway-canvas-wrap,.wb-pathway-canvas) {
+    background: var(--wb-paper, #fff);
+    color: #16303d;
+}
+.wb-editor-wrap .bime-btn:not(.active) svg[stroke="#0d9488"] { stroke: var(--wb-tool-ink, #08796e); }
+.wb-editor-wrap .bime-atom-btn:not(.active) { background: var(--wb-paper, #fff); }
+
+/* Standalone drawing workspace */
+.wb-nav-tools { display: flex; gap: 6px; align-items: center; }
+.wb-nav-tools .wb-inspect-toggle, .wb-inspector-close { display: none; }
+.nav-inner { max-width: 1680px; }
+@media (min-width: 769px) {
+    .wb-nav-tools { order: 2; margin-left: 1rem; }
+    .nav-links { margin-left: auto; }
+}
+.wb { --radius-lg: 8px; --radius: 6px; }
+.wb-editor-wrap { min-width: 0; }
+.wb-main.wb-view-editor {
+    grid-template-areas: "modebar" "drawing" "output" "drawers" "inspector";
+    row-gap: 10px;
+}
+.wb-view-editor .wb-editor-wrap { grid-area: drawing; }
+.wb-view-editor .wb-section { grid-row: auto; margin-bottom: 0; }
+.wb-main.wb-view-editor .wb-output-section { grid-area: output; }
+.wb-main.wb-view-editor .wb-drawer-strip { grid-area: drawers; }
+.wb-main.wb-view-editor .wb-inspector { grid-area: inspector; }
+.wb-view-editor:has(.wb-modebar[hidden]) { grid-template-rows: 0; margin-top: -10px; }
+.wb-editor-wrap #wb-starters {
+    position: absolute;
+    left: 50%;
+    top: calc(50% + 21px);
+    transform: translate(-50%, -50%);
+    width: min(92%, 560px);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0,1fr));
+    gap: 8px;
+}
+.wb-editor-wrap #wb-starters[hidden],
+.wb-editor-wrap:not(:has([data-tool-id="select"].active)) #wb-starters,
+#wb-starters .wb-template-meta { display: none; }
+#wb-starters .wb-template-card { background: var(--color-surface); }
+#wb-starters .wb-template-name { justify-content: center; padding: 8px 2px; font-size: 12px; }
+#wb-starters .wb-template-thumb { height: 86px; padding: 10px; }
+#wb-starters .wb-template-thumb svg { max-height: 100%; }
+.wb-view-editor .wb-inspector-title { margin: 0; padding: 4px 0; }
+.wb-inspector-title .wb-quality-badge { margin-left: auto; }
+.wb-inspector .wb-panel { margin: 0; }
+.wb-inspector .wb-panel-head { min-height: 42px; font-size: 13px; }
+.wb-panel-head .wb-output-muted { margin-left: auto; padding-right: 8px; font-weight: 500; }
+.wb .wb-btn:not(.wb-btn-solid) {
+    color: var(--color-text);
+    border-color: var(--color-border);
+    background: var(--color-bg);
+}
+.wb .wb-btn:not(.wb-btn-solid):is(:hover, :focus-visible, [aria-pressed="true"]) {
+    border-color: var(--color-primary);
+    background: var(--color-primary-light);
+}
+.wb .wb-btn-solid { background: #08796e; border-color: #08796e; }
+.wb .wb-btn-solid:hover { background: #06665c; }
+.wb .wb-btn { min-height: 32px; font-size: 12px; }
+.wb-output-section .wb-section-label { margin: 4px 0 6px; text-transform: none; letter-spacing: 0; font-size: 13px; }
+.wb-output-head { padding: 0 10px; min-height: 46px; }
+.wb-output-head .wb-tab {
+    border: 0;
+    border-radius: 0;
+    font-size: 13px;
+    min-height: 44px;
+    min-width: 0;
+    padding: 0 10px;
+}
+.wb-output-head .wb-tab[aria-selected="true"] {
+    box-shadow: inset 0 -2px var(--color-primary);
+    background: transparent;
+    color: var(--color-text);
+}
+#wb-output-format { width: auto; min-height: 32px; font-size: 12px; }
+.wb-output-actions:not(.is-text) [data-wb-action="copy-output"] { display: none; }
+.wb-output-body .wb-ta { font-size: 13px; border: 0; display: block; padding: 4px; }
+.wb-output-body .wb-stats:empty { display: none; }
+@media screen and (min-width: 1200px) {
+    .wb-main.wb-view-editor {
+        grid-template-columns: minmax(0, 1fr) 302px;
+        grid-template-areas: "modebar modebar" "drawing inspector" "output inspector" "drawers inspector";
     }
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-group,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-left-rail .bime-group,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-atom-btn {
-        background: #ffffff !important;
-        border-color: #c4d5e6 !important;
-        color: #102033 !important;
+    .wb-view-editor .wb-inspector {
+        grid-template-columns: minmax(0,1fr);
+        gap: 0;
+        padding: 0 12px;
+        border-left: 1px solid var(--color-border);
+        max-height: calc(100dvh - 90px);
+        overflow-y: auto;
+        scrollbar-width: thin;
     }
-    :root:not([data-theme="light"]) .wb-modebar-label,
-    :root:not([data-theme="light"]) .wb-mode-btn,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-group-label,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-atom-label,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-btn {
-        color: #102033 !important;
-    }
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-group-label {
-        background: #eef6fb !important;
-        border-color: #c4d5e6 !important;
-    }
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-btn svg {
-        stroke: #0d9488 !important;
-    }
-    :root:not([data-theme="light"]) .wb-mode-btn[aria-pressed="true"],
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-btn.active {
-        background: #0d9488 !important;
-        border-color: #0d9488 !important;
-        color: #ffffff !important;
-    }
-    :root:not([data-theme="light"]) .wb-mode-btn[aria-pressed="true"] svg,
-    :root:not([data-theme="light"]) .wb-editor-wrap .bime-btn.active svg {
-        stroke: #ffffff !important;
-    }
-    :root:not([data-theme="light"]) .wb-output-shell {
-        background: #f8fbff !important;
-        border-color: #c4d5e6 !important;
-        color: #102033 !important;
-    }
-    :root:not([data-theme="light"]) .wb-output-head {
-        background: #f1f7fb !important;
-        border-color: #c4d5e6 !important;
-    }
-    :root:not([data-theme="light"]) .wb-tab {
-        color: #334155 !important;
-    }
-    :root:not([data-theme="light"]) .wb-tab[aria-selected="true"] {
-        background: #e6fffb !important;
-        color: #0f766e !important;
-    }
-    :root:not([data-theme="light"]) .wb-ta {
-        background: #ffffff !important;
-        border-color: #c4d5e6 !important;
-        color: #102033 !important;
-    }
-    :root:not([data-theme="light"]) .wb-output-shell .wb-stats,
-    :root:not([data-theme="light"]) .wb-output-shell .wb-output-muted,
-    :root:not([data-theme="light"]) .wb-output-shell .wb-prop-k {
-        color: #475569 !important;
-    }
-    :root:not([data-theme="light"]) .wb-output-shell .wb-stats strong,
-    :root:not([data-theme="light"]) .wb-output-shell .wb-prop-v {
-        color: #102033 !important;
-    }
-    :root:not([data-theme="light"]) .wb-section-label {
-        color: #e4edf7 !important;
-    }
+    .wb-view-editor .wb-panel { border: 0; border-radius: 0; border-top: 1px solid var(--color-border); }
+    .wb-view-editor .wb-panel-head { background: transparent; padding: 0 4px; border: 0; min-height: 46px; }
+    .wb-view-editor .wb-panel-head[role="button"]:hover { background: var(--color-surface); }
+    .wb-view-editor .wb-panel-body { padding: 0 2px 14px; }
+    .wb-view-editor .wb-inspector-title { min-height: 44px; }
+    .wb-view-editor .wb-chip { border: 0; padding: 0; margin-right: 12px; font-size: 12px; }
+    .wb-view-editor .wb-btn { padding: 5px 8px; }
+    .wb-view-editor .wb-editor-wrap #bime-editor { height: clamp(500px, 65dvh, 800px) !important; }
+}
+@media screen and (max-width: 720px) {
+    .wb-nav-tools .wb-inspect-toggle { display: inline-flex; }
+    .wb-main.wb-view-editor .wb-editor-wrap #bime-editor:not(.tools-expanded) { height: max(530px, 70dvh) !important; }
+    .wb-output-head { gap: 0; padding: 0 4px; }
+    .wb-output-head .wb-output-tabs { gap: 0; padding: 0; justify-content: space-between; }
+    .wb-output-head .wb-tab { padding: 0 2px; font-size: 12px; }
+    .wb-output-head .wb-output-actions { padding: 4px 0; }
+    .wb-output-head .wb-output-actions:not(.is-text) { display: none; }
+    .wb .wb-output-head .wb-btn, #wb-output-format { min-height: 42px; }
+    .wb-editor-wrap #wb-starters { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    #wb-starters .wb-template-card:last-child { display: none; }
+    #wb-starters .wb-template-thumb { height: 70px; }
+    .wb-inspector .wb-btn { min-height: 44px; }
 }
 
 @media print {

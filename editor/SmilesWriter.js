@@ -61,23 +61,11 @@
      * @param {Molecule} mol
      * @returns {string}
      */
-    function write(mol) {
-        if (!mol || mol.atoms.length === 0) return '';
-
-        if (mol.reactionArrow) {
-            return writeReaction(mol);
-        }
-
-        // Perceive aromaticity
-        var aromaticSet = perceiveAromaticity(mol);
-
-        // Multi-component
-        var components = mol.getComponents();
-        var parts = [];
-        for (var i = 0; i < components.length; i++) {
-            parts.push(writeComponent(mol, components[i], aromaticSet));
-        }
-        return parts.join('.');
+    function write(mol, options) {
+        if (!mol || !mol.atoms.length) return '';
+        var canonical = options && options.canonical === true;
+        if (needsExtension(mol)) return writeExtended(mol, canonical);
+        return mol.reactionArrow ? writeReaction(mol, null, canonical) : writeMolecule(mol, null, canonical);
     }
 
     /**
@@ -86,52 +74,180 @@
      * @param {Molecule} mol
      * @returns {string}
      */
-    function writeNamed(mol) {
-        if (!mol || mol.atoms.length === 0) return '\t';
-
-        if (mol.reactionArrow) {
-            var rxn = writeReaction(mol);
-            return rxn + '\t' + (mol.name || '');
-        }
-
-        var aromaticSet = perceiveAromaticity(mol);
-        var components = mol.getComponents();
-        var parts = [];
-        for (var i = 0; i < components.length; i++) {
-            parts.push(writeComponent(mol, components[i], aromaticSet));
-        }
-        var smiles = parts.join('.');
-        return smiles + '\t' + (mol.name || '');
+    function writeNamed(mol, options) {
+        return write(mol, options) + '\t' + (mol && mol.atoms.length && mol.name || '');
     }
 
     // -----------------------------------------------------------------------
-    // Reaction SMILES
+    // CXSMILES extension: R-group labels, attachment points, multi-centre
+    // bonds. Atom indices in the block count atoms in the order they are
+    // written, from 0, across every component (and both reaction sides).
+    //   $..;_R1;..$   atom labels: _Rn is R-group n, _APn marks a '*' atom
+    //                 standing for attachment point n of its neighbour
+    //   m:s:a.b.c     multi-centre bond from '*' atom s to any of a, b, c
     // -----------------------------------------------------------------------
 
-    function writeReaction(mol) {
-        var arrow = mol.reactionArrow;
-        var midX = (arrow.x1 + arrow.x2) / 2;
-        var components = mol.getComponents();
-        var reactants = [], products = [];
+    // A generic molfile atom (A, Q, X, M ...), written as '*' and a label.
+    function isQuery(sym) {
+        var q = global.Molecule && global.Molecule.QUERY_SYMBOLS;
+        return !!(q && q.hasOwnProperty(sym));
+    }
 
-        // Perceive aromaticity
-        var aromaticSet = perceiveAromaticity(mol);
+    // Characters that end a label, the block or the line are written as &#n;.
+    function escapeLabel(t) {
+        return String(t).replace(/[;$|&,\t\r\n]/g, function(c) { return '&#' + c.charCodeAt(0) + ';'; });
+    }
 
-        components.forEach(function(comp) {
-            var avgX = 0;
-            comp.forEach(function(id) {
-                var a = mol.getAtom(id);
-                if (a) avgX += a.x;
-            });
-            avgX /= comp.length;
-            if (avgX < midX) {
-                reactants.push(writeComponent(mol, comp, aromaticSet));
-            } else {
-                products.push(writeComponent(mol, comp, aromaticSet));
+    function needsExtension(mol) {
+        var i;
+        for (i = 0; i < mol.atoms.length; i++) {
+            var a = mol.atoms[i];
+            if (a.symbol === 'R#' || a.attachPoint || a.rgroupMember || a.alias || isQuery(a.symbol)) return true;
+        }
+        for (i = 0; i < mol.bonds.length; i++) {
+            if (mol.bonds[i].endpoints && mol.bonds[i].endpoints.length) return true;
+        }
+        return false;
+    }
+
+    function writeExtended(mol, canonical) {
+        var i;
+        if (mol.hasRgroupDefinitions && mol.hasRgroupDefinitions()) {
+            // Written as plain fragments the members would read as part of
+            // the structure; refuse rather than misstate it.
+            throw new Error('SMILES cannot hold R-group definitions; save as MOL V3000 or RGfile.');
+        }
+        for (i = 0; i < mol.bonds.length; i++) {
+            var mb = mol.bonds[i];
+            if (mb.endpoints && mb.endpoints.length && mb.attach === 'ALL') {
+                throw new Error('SMILES cannot express a bond to all of several atoms (ATTACH=ALL); save as MOL V3000.');
             }
-        });
+        }
+        for (i = 0; i < mol.atoms.length; i++) {
+            if (mol.atoms[i].attachPoint && mol.atoms[i].chirality) {
+                throw new Error('SMILES cannot express an attachment point on a stereocentre; save as MOL V3000.');
+            }
+        }
+        // Work on a copy: each attachment point becomes a real '*' atom
+        // labelled _AP1 / _AP2, bonded to the atom that carries it.
+        var w = mol.clone();
+        if (mol.reactionArrow) w.reactionArrow = mol.reactionArrow;
+        var apLabel = {};
+        var atoms = w.atoms.slice();
+        for (i = 0; i < atoms.length; i++) {
+            var a = atoms[i];
+            if (!a.attachPoint) continue;
+            for (var k = 1; k <= 2; k++) {
+                if (!(a.attachPoint & k)) continue;
+                var star = w.addAtom('*', a.x, a.y);
+                w.addBond(a.id, star.id, Molecule.BOND_SINGLE);
+                apLabel[star.id] = '_AP' + k;
+            }
+            a.attachPoint = 0;
+        }
 
-        return reactants.join('.') + '>>' + products.join('.');
+        var order = [];
+        var smiles = w.reactionArrow ? writeReaction(w, order, canonical) : writeMolecule(w, order, canonical);
+        var index = {};
+        for (i = 0; i < order.length; i++) index[order[i]] = i;
+
+        var labels = [], anyLabel = false;
+        for (i = 0; i < order.length; i++) {
+            var at = w.getAtom(order[i]);
+            var lab = '';
+            if (at.symbol === 'R#' && at.rgroup > 0) lab = '_R' + at.rgroup;
+            else if (apLabel[at.id]) lab = apLabel[at.id];
+            else if (isQuery(at.symbol)) lab = global.Molecule.QUERY_SYMBOLS[at.symbol];
+            else if (at.alias && at.symbol === '*') lab = escapeLabel(at.alias);
+            if (lab) anyLabel = true;
+            labels.push(lab);
+        }
+        var groups = [];
+        for (i = 0; i < w.bonds.length; i++) {
+            var b = w.bonds[i];
+            if (!b.endpoints || !b.endpoints.length) continue;
+            var st = w.multicentreStar(b);
+            var ends = b.endpoints.map(function(id) { return index[id]; });
+            if (!st || index[st.id] === undefined || ends.some(function(v) { return v === undefined; })) {
+                throw new Error('A position-variation bond points at an atom that is not in the drawing.');
+            }
+            ends.sort(function(x, y) { return x - y; });
+            groups.push(index[st.id] + ':' + ends.join('.'));
+        }
+        groups.sort(function(x, y) { return parseInt(x, 10) - parseInt(y, 10); });
+        var fields = [];
+        if (anyLabel) fields.push('$' + labels.join(';') + '$');
+        if (groups.length) fields.push('m:' + groups.join(','));
+        return fields.length ? smiles + ' |' + fields.join(',') + '|' : smiles;
+    }
+
+    /** Keep extension indices in the same order as their component strings. */
+    function writePieces(mol, pieces, aromatic, order, canonical) {
+        if (!canonical || pieces.length < 2) {
+            return pieces.map(function(ids) {
+                return writeComponent(mol, ids, aromatic, order);
+            }).join('.');
+        }
+        var parts = pieces.map(function(ids) {
+            var sequence = [];
+            var text = writeComponent(mol, ids, aromatic, sequence);
+            var labels = sequence.map(function(id) { return Molecule.atomIdentity(mol.getAtom(id)); });
+            return { text: text, sequence: sequence, key: text + '\n' + JSON.stringify(labels) };
+        });
+        parts.sort(function(a, b) { return a.key < b.key ? -1 : a.key > b.key ? 1 : 0; });
+        return parts.map(function(part) {
+            if (order) part.sequence.forEach(function(id) { order.push(id); });
+            return part.text;
+        }).join('.');
+    }
+
+    function writeMolecule(mol, order, canonical) {
+        return writePieces(mol, mol.getComponents(), perceiveAromaticity(mol), order, canonical);
+    }
+
+    /** Rank the unnumbered structure so that previous maps cannot bias new numbers. */
+    function canonicalAtomOrder(mol) {
+        var copy = mol.clone({ preserveIds: true }), order = [];
+        copy.atoms.forEach(function(atom) { atom.mapNumber = 0; });
+        writeMolecule(copy, order, true);
+        return order;
+    }
+
+    function connectedPieces(mol, ids) {
+        var inSet = {}, seen = {}, pieces = [];
+        ids.forEach(function(id) { inSet[id] = true; });
+        ids.forEach(function(start) {
+            if (seen[start]) return;
+            var piece = [], stack = [start];
+            seen[start] = true;
+            while (stack.length) {
+                var id = stack.pop();
+                piece.push(id);
+                mol.getNeighbors(id).forEach(function(nb) {
+                    if (inSet[nb] && !seen[nb]) { seen[nb] = true; stack.push(nb); }
+                });
+            }
+            pieces.push(piece);
+        });
+        return pieces;
+    }
+
+    // reactants>>products, or reactants>agents>products when agents are drawn
+    // over the arrow (Molecule.reactionSides decides each component's role).
+    function writeReaction(mol, order, canonical) {
+        var sides = mol.reactionSides();
+        var aromaticSet = perceiveAromaticity(mol);
+        var fields = ['reactants', 'agents', 'products'].map(function(role) {
+            var parts = [];
+            sides[role].forEach(function(comp) {
+                // A position-variation group is several connected pieces.
+                connectedPieces(mol, comp).forEach(function(piece) {
+                    parts.push(piece);
+                });
+            });
+            return writePieces(mol, parts, aromaticSet, order, canonical);
+        });
+        return fields.join('>');
     }
 
     // -----------------------------------------------------------------------
@@ -165,17 +281,25 @@
      *      does not change the emitted SMILES — so the deterministic atom-id
      *      pick used to break it is canonical-safe.
      *
-     * The ranking is constitutional: it does not consult tetrahedral @ / @@
-     * or E/Z descriptors. For stereocentres that sit in a constitutional
-     * automorphism orbit this leaves the DFS root — and therefore the
-     * emitted @ / @@ — dependent on the atom-id tie-break; folding
-     * tetrahedral parity into the seed to resolve that (the stereo-aware
-     * ranking) is a deferred follow-up. See the KNOWN_ORBIT_DRIFT note in
-     * tests/test_round_trip.js.
+     * Tetrahedral parity enters at tie-breaking, once the constitutional
+     * ranks give the neighbours a frame of reference.
      */
-    function canonicalRank(mol, atomIds) {
+    function canonicalRank(mol, atomIds, aromaticSet) {
         var atomSet = {};
         atomIds.forEach(function(id) { atomSet[id] = true; });
+        var aromatic = aromaticSet || perceiveAromaticity(mol);
+
+        // Bond orders, counted the same for a Kekule and an aromatic SMILES:
+        // a bond between two aromatic atoms counts 1.5 (3 here, every order
+        // doubled) whether it is stored as single, double or aromatic.
+        function valenceKey(id) {
+            var bonds = mol.getBondsOfAtom(id);
+            var v = 0;
+            for (var i = 0; i < bonds.length; i++) {
+                v += (aromatic[id] && aromatic[bonds[i].otherAtom(id)]) ? 3 : 2 * bonds[i].type;
+            }
+            return v;
+        }
 
         // In-component neighbour lists — computed once, reused every round.
         var nbr = {};
@@ -256,8 +380,6 @@
         // Returns 1 or 2 for a usable descriptor, or 0 when none applies (no
         // chirality, not a tetrahedral centre, too few substituents, or a
         // neighbour-rank tie makes the canonical neighbour order ambiguous).
-        // A 0 sends the caller to the atom-id fallback — i.e. never worse
-        // than the pre-v1.8.34 behaviour.
         function stereoDescriptor(id, rk) {
             var atom = mol.getAtom(id);
             if (!atom || !atom.chirality) return 0;
@@ -295,6 +417,13 @@
         }
 
         // --- stage 1: structural seed -------------------------------------
+        // Atoms a position-variation bond may attach to are told apart from
+        // the rest, so the written ring order (and the m: indices) is stable.
+        var mcEndpoint = {};
+        for (var mbi = 0; mbi < mol.bonds.length; mbi++) {
+            var mbe = mol.bonds[mbi].endpoints;
+            if (mbe) for (var mbk = 0; mbk < mbe.length; mbk++) mcEndpoint[mbe[mbk]] = 1;
+        }
         var seed = {};
         for (var s = 0; s < atomIds.length; s++) {
             var sid = atomIds[s];
@@ -305,10 +434,14 @@
                 nbr[sid].length,                     // degree within component
                 ATOMIC_NUMBERS[atom.symbol] || 0,    // element
                 atom.charge || 0,                    // formal charge
-                mol.bondOrderSum(sid),               // explicit valence (bond orders)
+                valenceKey(sid),                     // explicit valence (bond orders)
                 hCount,                              // attached hydrogens
                 atom.isotope || 0,                   // isotope label
-                ringAtom[sid] ? 1 : 0                // ring membership
+                ringAtom[sid] ? 1 : 0,               // ring membership
+                atom.rgroup || 0,                    // R-group number (0 for real atoms)
+                atom.attachPoint || 0,               // R-group member attachment point
+                mcEndpoint[sid] || 0,                // position-variation endpoint
+                atom.mapNumber || 0                  // atom map: it is written, so it ranks
             ];
             seed[sid] = key;
         }
@@ -335,15 +468,38 @@
         }
         rank = refine(rank);
 
+        // At equivalent centres with two equivalent neighbours, neither
+        // direction round the ring has a rank yet. Try each oriented centre
+        // and compare the resulting parities in rank order, not atom order.
+        function orientCentres(centres) {
+            var bestKey = null, bestRank = null;
+            var marked = atomIds.filter(function(id) { return mol.getAtom(id).chirality; });
+            centres.forEach(function(centre) {
+                var neighbours = nbr[centre];
+                neighbours.forEach(function(next) {
+                    if (!neighbours.some(function(id) {
+                        return id !== next && rank[id] === rank[next];
+                    })) return;
+                    var trial = refine(rankByKey(function(id) {
+                        return [rank[id], id === centre ? 0 : id === next ? 1 : 2];
+                    }));
+                    // Sort (rank, descriptor) pairs, including any remaining ties.
+                    var key = marked.map(function(id) {
+                        return 3 * trial[id] + stereoDescriptor(id, trial);
+                    });
+                    key.sort(function(a, b) { return a - b; });
+                    if (!bestKey || keyCmp(key, bestKey) < 0) {
+                        bestKey = key;
+                        bestRank = trial;
+                    }
+                });
+            });
+            return bestRank;
+        }
+
         // --- stage 3: iterative tie-breaking ------------------------------
-        // Each pass promotes one victim: every atom keeps rank*2 except the
-        // victim, which gets rank*2 - 1 — an odd value no other atom can
-        // hold (its former classmates sit at rank*2, lower classes at
-        // <= rank*2 - 2, higher classes at >= rank*2 + 2). So after the
-        // re-rank the victim is alone in its class and the distinct-rank
-        // count strictly rises by at least one every pass. The loop
-        // therefore runs at most (atomIds.length - 1) times; `guard` is
-        // purely defensive.
+        // Each pass promotes a representative, optionally with one of its
+        // neighbours, so the number of distinct ranks strictly increases.
         var guard = atomIds.length + 1;
         while (distinctCount(rank) < atomIds.length && guard-- > 0) {
             var bucket = {};
@@ -404,6 +560,12 @@
                     break;
                 }
             }
+            if (sdesc && tiedClass.every(function(id) {
+                return mol.getAtom(id).chirality && !sdesc[id];
+            })) {
+                var oriented = orientCentres(tiedClass);
+                if (oriented) { rank = oriented; continue; }
+            }
             var victim = tiedClass.slice().sort(function(a, c) {
                 if (sdesc && sdesc[a] !== sdesc[c]) return sdesc[a] - sdesc[c];
                 return a - c;                       // final fallback: atom id
@@ -423,11 +585,11 @@
     // Write a single connected component
     // -----------------------------------------------------------------------
 
-    function writeComponent(mol, atomIds, aromaticSet) {
+    function writeComponent(mol, atomIds, aromaticSet, order) {
         var atomSet = {};
         atomIds.forEach(function(id) { atomSet[id] = true; });
 
-        var rank = canonicalRank(mol, atomIds);
+        var rank = canonicalRank(mol, atomIds, aromaticSet);
 
         // Start DFS from the atom with the highest canonical rank (best root)
         var startAtom = atomIds[0];
@@ -440,11 +602,19 @@
         }
 
         // FIX: pass startAtom so ring closure detection uses the same root as the SMILES DFS traversal
-        var rings = findRingClosures(mol, atomIds, rank, startAtom);
+        var rings = findRingClosures(mol, atomIds, rank, startAtom, aromaticSet);
 
         // DFS traversal
         var visited = {};
         var result = '';
+        var flips;
+
+        function direction(bond, from) {
+            var mark = stereoToSmiles(bond, from);
+            if (!mark) return '';
+            if (!flips) flips = directionalFlips(mol, atomIds);
+            return flips[bond.id] ? stereoToSmiles(bond, bond.otherAtom(from)) : mark;
+        }
 
         function dfs(atomId, fromBondId) {
             visited[atomId] = true;
@@ -460,12 +630,16 @@
             }
 
             result += atomToSmiles(mol, atom, aromaticSet, chiralityOverride);
+            if (order) order.push(atomId);
 
             // Ring closure digits at this atom
+            // A / or \ mark on a ring-closure bond is written once, at the opening
+            // digit, relative to this atom (OpenSMILES: a mark at a digit is read
+            // from the atom it is written on to its partner).
             if (rings.openAt[atomId]) {
                 rings.openAt[atomId].forEach(function(rc) {
                     var bondStr = bondTypeToSmiles(rc.bondType, rc.fromAromatic && rc.toAromatic);
-                    result += bondStr + ringNumStr(rc.num);
+                    result += direction(rc.bond, atomId) + bondStr + ringNumStr(rc.num);
                 });
             }
             if (rings.closeAt[atomId]) {
@@ -500,7 +674,7 @@
                 var fromAro = aromaticSet[atomId];
                 var toAro = aromaticSet[br.neighbor];
                 var bondStr = bondTypeToSmiles(br.bond.type, fromAro && toAro);
-                var stereoStr = stereoToSmiles(br.bond, atomId);
+                var stereoStr = direction(br.bond, atomId);
 
                 if (i < branches.length - 1) {
                     result += '(' + stereoStr + bondStr;
@@ -514,6 +688,13 @@
         }
 
         dfs(startAtom, -1);
+        // Reversing every / and \ keeps every E/Z relation (each is read from
+        // a pair of marks). Write the form whose first mark is '/', so the same
+        // molecule always gives the same text, read back or not.
+        var firstMark = result.search(/[\/\\]/);
+        if (firstMark >= 0 && result.charAt(firstMark) === '\\') {
+            result = result.replace(/[\/\\]/g, function(c) { return c === '/' ? '\\' : '/'; });
+        }
         return result;
     }
 
@@ -706,7 +887,10 @@
     // Ring closure detection (DFS back-edges with canonical ordering)
     // -----------------------------------------------------------------------
 
-    function findRingClosures(mol, atomIds, rank, startAtomId) {
+    function findRingClosures(mol, atomIds, rank, startAtomId, aromaticSet) {
+        // A ring-closure bond is written like any other bond: implicit between atoms written
+        // aromatic. Kekule input perceived aromatic has no input flag, so the perceived set counts.
+        function written(atom) { return !!(atom && (aromaticSet ? aromaticSet[atom.id] : atom.aromatic)); }
         var atomSet = {};
         atomIds.forEach(function(id) { atomSet[id] = true; });
 
@@ -739,15 +923,15 @@
                         var atomB = mol.getAtom(atomId);
                         if (!openAt[neighbor])  openAt[neighbor] = [];
                         openAt[neighbor].push({
-                            num: num, bondType: bond.type,
-                            fromAromatic: !!(atomA && atomA.aromatic),
-                            toAromatic: !!(atomB && atomB.aromatic)
+                            num: num, bondType: bond.type, bond: bond,
+                            fromAromatic: written(atomA),
+                            toAromatic: written(atomB)
                         });
                         if (!closeAt[atomId]) closeAt[atomId] = [];
                         closeAt[atomId].push({
                             num: num, bondType: bond.type,
-                            fromAromatic: !!(atomA && atomA.aromatic),
-                            toAromatic: !!(atomB && atomB.aromatic)
+                            fromAromatic: written(atomA),
+                            toAromatic: written(atomB)
                         });
                         isRingBond[bond.id] = true;
                     }
@@ -782,9 +966,19 @@
     // via AROMATIC_VALENCE, so the re-parse recovers the exact formula.
     function perceiveAromaticity(mol) {
         var set = Molecule.perceiveAromaticity(mol) || {};
-        var atoms = mol.atoms;
+        var atoms = mol.atoms, imines = [];
         for (var i = 0; i < atoms.length; i++) {
             var a = atoms[i];
+            // Bare neutral n with three neighbours donates a lone pair.
+            // Keep an imine N explicit if aromatic output would suppress
+            // its double bond and change the hydrogen and pi counts.
+            if (set[a.id] && a.symbol === 'N' && !a.charge) {
+                var nBonds = mol.getBondsOfAtom(a.id);
+                if (nBonds.length >= 3 && nBonds.some(function(bond) {
+                    return bond.type === Molecule.BOND_DOUBLE && set[bond.otherAtom(a.id)];
+                })) imines.push(a.id);
+                continue;
+            }
             if (!a.aromatic || set[a.id]) { continue; }
             var bonds = mol.getBondsOfAtom(a.id);
             var kekulised = false;
@@ -793,6 +987,8 @@
             }
             if (!kekulised) { set[a.id] = true; }
         }
+        // Decide both ends of an N=N bond against the same aromatic set.
+        imines.forEach(function(id) { delete set[id]; });
         return set;
     }
 
@@ -801,7 +997,9 @@
     // -----------------------------------------------------------------------
 
     function atomToSmiles(mol, atom, aromaticSet, chiralityOverride) {
-        var sym = atom.symbol;
+        // An R-group atom is written as '*'; its number goes in the
+        // extension block (writeExtended).
+        var sym = (atom.symbol === 'R#' || isQuery(atom.symbol)) ? '*' : atom.symbol;
         var charge  = atom.charge || 0;
         var isotope = atom.isotope || 0;
         var mapNum  = atom.mapNumber || 0;
@@ -842,8 +1040,17 @@
             if (arTrueH > expectedH) { explicitH = arTrueH; }
         }
 
+        // A charged or radical atom read from a molfile or drawn has no stored
+        // H count. Write the one the editor shows (calcHydrogens applies the
+        // charge and radical rules), so C[NH3+] and [N]=O survive the trip.
+        var radical = atom.radical || 0;
+        if (explicitH < 0 && (charge !== 0 || radical > 0)) {
+            explicitH = mol.calcHydrogens(atom.id);
+        }
+
         // Determine if brackets are needed
         var needBrackets = false;
+        if (radical > 0)     needBrackets = true;
         if (!ORGANIC[sym] && !(isAromatic && AROMATIC_ORGANIC[sym])) needBrackets = true;
         if (charge !== 0)    needBrackets = true;
         if (isotope > 0)     needBrackets = true;
@@ -900,11 +1107,49 @@
         return '';
     }
 
+    // E/Z is read from the first marked substituent at each end. If both
+    // point the same way, correct the second before DFS can swap them.
+    // Carry each reversal through shared marks to preserve adjacent E/Z.
+    function directionalFlips(mol, atomIds) {
+        var seen = {}, flips = {};
+        function visit(id, incoming, flip) {
+            if (seen[id]) return;
+            seen[id] = true;
+            var bonds = mol.getBondsOfAtom(id);
+            var first = '', conflict = null, hasDouble = false;
+            for (var i = 0; i < bonds.length; i++) {
+                if (bonds[i].type === Molecule.BOND_DOUBLE) hasDouble = true;
+                var mark = stereoToSmiles(bonds[i], id);
+                if (!mark) continue;
+                if (!first) first = mark;
+                else if (mark === first) conflict = bonds[i];
+            }
+            if (!hasDouble) return;
+            if (conflict && incoming === conflict) flip = !flip;
+            for (var j = 0; j < bonds.length; j++) {
+                var bond = bonds[j];
+                if (bond === incoming) continue;
+                var reverse = bond === conflict ? !flip : flip;
+                if (bond.type !== Molecule.BOND_DOUBLE) {
+                    if (!stereoToSmiles(bond, id) || flips[bond.id] !== undefined) continue;
+                    flips[bond.id] = reverse;
+                }
+                visit(bond.otherAtom(id), bond, reverse);
+            }
+        }
+        atomIds.forEach(function(id) { visit(id, null, false); });
+        return flips;
+    }
+
     /**
      * Stereo bond markers (/ and \) for E/Z double bonds.
      */
     function stereoToSmiles(bond, fromAtomId) {
         if (!bond.stereo || bond.stereo === Molecule.STEREO_NONE) return '';
+        // A wedge or hash from a molfile or the drawing tools describes the
+        // tetrahedral centre at its narrow end (atom.chirality), not a double
+        // bond, so it never becomes a / or \ mark.
+        if (bond.stereoKind === 'wedge') return '';
         // stereo 1 = '/', stereo 6 = '\'
         if (bond.stereo === 1) {
             return (bond.atom1 === fromAtomId) ? '/' : '\\';
@@ -935,6 +1180,7 @@
     // Export
     // -----------------------------------------------------------------------
 
-    global.SmilesWriter = { write: write, writeNamed: writeNamed };
+    global.SmilesWriter = { write: write, writeNamed: writeNamed, needsExtension: needsExtension,
+                            canonicalAtomOrder: canonicalAtomOrder };
 
 })(typeof window !== 'undefined' ? window : this);

@@ -4,6 +4,15 @@ Notable changes per release. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.4] — 2026-12-15
+
+### Fixed
+
+- Clean 2D uses the same atom order as import. Bridged rings, large rings and crowded side chains retain clearer projections.
+- A gap in a crossing bond distinguishes a bridge from a junction. Stereo marks stay clear of atom labels.
+- On smaller screens the editor fits the structure and its name without cropping. Resizing preserves manual pan and zoom.
+- Corrected structures in the built-in library and fixed aromatic hydrogen counts and file round trips.
+
 ## [3.0.3] — 2026-07-12
 
 A major release: teaching-grade chemical correctness across the built-in

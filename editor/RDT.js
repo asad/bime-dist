@@ -174,37 +174,16 @@
                 productAtomIds: []
             };
         }
-        var arrow = reaction.reactionArrow;
-        var midX = (arrow.x1 + arrow.x2) / 2;
-
-        var reactantAtomIds = [];
-        var productAtomIds = [];
-        var reactantSet = {};
-        var productSet = {};
-
-        // Determine each *connected component*'s side once (centroid) so that
-        // all atoms of a component end up on the same side, even if individual
-        // atom x-coordinates straddle the midpoint slightly.
-        var components = reaction.getComponents();
-        for (var ci = 0; ci < components.length; ci++) {
-            var comp = components[ci];
-            var sumX = 0;
-            for (var ai = 0; ai < comp.length; ai++) {
-                var atom = reaction.getAtom(comp[ai]);
-                sumX += atom ? atom.x : 0;
-            }
-            var cx = sumX / comp.length;
-            var isReactant = cx < midX;
-            for (var bi = 0; bi < comp.length; bi++) {
-                if (isReactant) {
-                    reactantAtomIds.push(comp[bi]);
-                    reactantSet[comp[bi]] = true;
-                } else {
-                    productAtomIds.push(comp[bi]);
-                    productSet[comp[bi]] = true;
-                }
-            }
-        }
+        // Molecule.reactionSides gives each component's role; agents drawn
+        // over the arrow are mapped on neither side.
+        var sides = reaction.reactionSides();
+        var reactantAtomIds = [], productAtomIds = [], reactantSet = {}, productSet = {};
+        sides.reactants.forEach(function(ids) {
+            ids.forEach(function(id) { reactantAtomIds.push(id); reactantSet[id] = true; });
+        });
+        sides.products.forEach(function(ids) {
+            ids.forEach(function(id) { productAtomIds.push(id); productSet[id] = true; });
+        });
 
         var reactants = extractComponents(reaction, function(atomId) { return !!reactantSet[atomId]; });
         var products = extractComponents(reaction, function(atomId) { return !!productSet[atomId]; });
@@ -340,7 +319,7 @@
         for (var i = 0; i < components.length; i++) {
             var atoms = components[i].atoms;
             for (var j = 0; j < atoms.length; j++) {
-                var sym = atoms[j].symbol;
+                var sym = global.Molecule.atomIdentity(atoms[j]);
                 counts[sym] = (counts[sym] || 0) + 1;
             }
         }
@@ -358,7 +337,7 @@
         for (var i = 0; i < components.length; i++) {
             var atoms = components[i].atoms;
             for (var j = 0; j < atoms.length; j++) {
-                var sym = atoms[j].symbol;
+                var sym = global.Molecule.atomIdentity(atoms[j]);
                 if (sym === 'H') { continue; }
                 counts[sym] = (counts[sym] || 0) + 1;
             }
@@ -393,20 +372,32 @@
         return delta;
     }
 
-    // Extract atoms with mapNumber > 0 from a side; returns { mapNum -> [atomId, ...] }
-    function collectPreMaps(side) {
-        var out = {};
-        for (var i = 0; i < side.length; i++) {
-            var atoms = side[i].atoms;
-            for (var j = 0; j < atoms.length; j++) {
-                var n = atoms[j].mapNumber || 0;
-                if (n > 0) {
-                    if (!out[n]) { out[n] = []; }
-                    out[n].push(atoms[j].id);
+    /** Validate both sides before using a supplied correspondence. */
+    function readAtomMaps(sides) {
+        var roles = ['reactants', 'products'], reactants = {}, pairs = [];
+        for (var side = 0; side < roles.length; side++) {
+            var components = sides[roles[side]], seen = {};
+            for (var i = 0; i < components.length; i++) {
+                var atoms = components[i].atoms;
+                for (var j = 0; j < atoms.length; j++) {
+                    var atom = atoms[j], n = atom.mapNumber;
+                    if (!(n > 0)) continue;
+                    if (seen[n]) return { error: 'Duplicate atom map ' + n + ' in ' + roles[side] };
+                    seen[n] = true;
+                    if (side === 0) {
+                        reactants[n] = atom;
+                    } else if (reactants[n]) {
+                        var original = reactants[n];
+                        if (global.Molecule.atomIdentity(original) !== global.Molecule.atomIdentity(atom) ||
+                            (original.isotope || 0) !== (atom.isotope || 0)) {
+                            return { error: 'Incompatible atoms for map ' + n };
+                        }
+                        pairs.push([original.id, atom.id]);
+                    }
                 }
             }
         }
-        return out;
+        return { pairs: pairs };
     }
 
     // Strip incoming map numbers on the working reaction (we recompute them).
@@ -1380,12 +1371,11 @@
         return n;
     }
 
-    function applyMappingToReaction(reaction, atomMap) {
-        // Strip and re-apply: assign a new contiguous mapNumber starting at 1,
-        // sorted by reactant atom id for determinism.
-        for (var i = 0; i < reaction.atoms.length; i++) { reaction.atoms[i].mapNumber = 0; }
-        var rIds = Object.keys(atomMap).map(function(k) { return +k; });
-        rIds.sort(function(a, b) { return a - b; });
+    function applyMappingToReaction(reaction, atomMap, canonical) {
+        var rIds = canonical
+            ? global.SmilesWriter.canonicalAtomOrder(reaction).filter(function(id) { return atomMap[id] !== undefined; })
+            : Object.keys(atomMap).map(Number).sort(function(a, b) { return a - b; });
+        stripMapNumbers(reaction);
         var nextN = 1;
         for (var k = 0; k < rIds.length; k++) {
             var rid = rIds[k];
@@ -1533,7 +1523,7 @@
 
         function compatible(rA, pA) {
             if (!rA || !pA) { return false; }
-            if (rA.symbol !== pA.symbol) { return false; }
+            if (global.Molecule.atomIdentity(rA) !== global.Molecule.atomIdentity(pA)) { return false; }
             if ((rA.isotope || 0) !== (pA.isotope || 0)) { return false; }
             // v2.0.13: charge identity is required for multivalent
             // (heavy-skeleton) atoms — relaxing it there could create
@@ -1766,23 +1756,10 @@
             return _emptyResult(null, 'empty', { warnings: ['empty reaction'] });
         }
 
-        // Snapshot pre-existing maps as user constraints (rAtomId -> pAtomId pairs).
-        var preMapPairs = [];
         var sides0 = splitReactionSides(reaction);
-        var rPreMaps = collectPreMaps(sides0.reactants);
-        var pPreMaps = collectPreMaps(sides0.products);
-        for (var n in rPreMaps) {
-            if (rPreMaps.hasOwnProperty(n) && pPreMaps.hasOwnProperty(n)) {
-                var rIds = rPreMaps[n], pIds = pPreMaps[n];
-                if (rIds.length === 1 && pIds.length === 1) {
-                    preMapPairs.push([rIds[0], pIds[0]]);
-                }
-            }
-        }
-        opts._preMaps = preMapPairs;
-
-        // Strip incoming maps before running strategies (we recompute them).
-        stripMapNumbers(reaction);
+        var existing = readAtomMaps(sides0);
+        if (existing.error) return _emptyResult(sides0, 'no-mapping', { warnings: [existing.error] });
+        opts._preMaps = existing.pairs;
 
         var balance = checkBalance(sides0);
         var warnings = [];
@@ -1810,13 +1787,6 @@
                     deltaParts.push(dk + (v > 0 ? '+' : '') + v);
                 }
             }
-            // Restore any pre-existing maps the user authored so we don't
-            // erase their intent when refusing to map.
-            for (var pi0 = 0; pi0 < preMapPairs.length; pi0++) {
-                var ra0 = reaction.getAtom(preMapPairs[pi0][0]);
-                var pa0 = reaction.getAtom(preMapPairs[pi0][1]);
-                if (ra0 && pa0) { ra0.mapNumber = pa0.mapNumber = (pi0 + 1); }
-            }
             return _emptyResult(sides0, 'unbalanced', {
                 score: Infinity,
                 elementDelta: elementDelta,
@@ -1830,12 +1800,6 @@
         }
         if (sides0.reactants.length === 0 || sides0.products.length === 0) {
             warnings.push('one side empty');
-            // Restore pre-maps (if any) onto the reaction so user input is preserved.
-            for (var pi = 0; pi < preMapPairs.length; pi++) {
-                var ra = reaction.getAtom(preMapPairs[pi][0]);
-                var pa = reaction.getAtom(preMapPairs[pi][1]);
-                if (ra && pa) { ra.mapNumber = pa.mapNumber = (pi + 1); }
-            }
             // v1.4.1 (bug-fix #27): always return `sides` so downstream
             // sub-fragment / pair derivation can read it unconditionally.
             return _emptyResult(sides0, 'one-side-empty', { warnings: warnings });
@@ -1943,7 +1907,7 @@
                 winner.bondChanges = annotateBondChanges(winner.sides.reactants, winner.sides.products, winner.mapping, rcOpts);
                 winner.scoreAfterRescue = fitness({ reactants: winner.sides.reactants, products: winner.sides.products }, winner.mapping, winner.bondChanges, opts);
             }
-            applyMappingToReaction(reaction, winner.mapping);
+            applyMappingToReaction(reaction, winner.mapping, opts.canonical);
             // v1.4.0: precompute the per-component-pair descriptor and a
             // normalised confidence so MolEditor / the renderer halo overlay
             // can read them directly off the result.
@@ -2149,11 +2113,11 @@
         var rAtoms = 0, pAtoms = 0, rRings = 0, pRings = 0, i;
         for (i = 0; i < rSide.length; i++) {
             rAtoms += (rSide[i].atoms || []).length;
-            if (rSide[i].findRings) { rRings += rSide[i].findRings(8).length; }
+            rRings += rSide[i].ringCount();
         }
         for (i = 0; i < pSide.length; i++) {
             pAtoms += (pSide[i].atoms || []).length;
-            if (pSide[i].findRings) { pRings += pSide[i].findRings(8).length; }
+            pRings += pSide[i].ringCount();
         }
         var formed = 0, cleaved = 0, orderChange = 0, stereoChange = 0, hChange = 0;
         var bc = result.bondChanges;
@@ -2945,6 +2909,7 @@
         deriveSubFragments: deriveSubFragments,
         STRATEGIES: STRATEGIES.slice(),
         // Internals re-exported for tests
+        readAtomMaps: readAtomMaps,
         _splitReactionSides: splitReactionSides,
         _checkBalance: checkBalance,
         _buildSimilarityCache: buildSimilarityCache,
@@ -2957,7 +2922,7 @@
         _enrichComponentPairsWithRescue: enrichComponentPairsWithRescue,
         // v2.0.14: reaction-class detector (exported for tests).
         _detectReactionClass: detectReactionClass,
-        version: '3.0.3'
+        version: '3.0.4'
     };
 
     global.RDT = RDT;

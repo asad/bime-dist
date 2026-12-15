@@ -53,6 +53,27 @@ test('benzene stays lowercase aromatic (c1ccccc1 not C1=CC=CC=C1)', function() {
     assert.strictEqual(r.m2.atoms.every(function(a) { return a.aromatic; }), true);
 });
 
+test('an imine nitrogen with three neighbours keeps its double bond and hydrogen count', function() {
+    var r = rt('CN1=CC=CC=C1');
+    var nitrogen = r.m2.atoms.find(function(a) { return a.symbol === 'N'; });
+    assert.strictEqual(r.m2.bondOrderSum(nitrogen.id), 4);
+    assert.strictEqual(r.m2.calcHydrogens(nitrogen.id), 1);
+    assert.strictEqual(Object.keys(Molecule.perceiveAromaticity(r.m2)).length, 6);
+    assert.strictEqual(SmilesWriter.write(r.m2), r.written);
+});
+
+test('an exocyclic N=O bond does not displace an aromatic nitrogen', function() {
+    var r = rt('O=n1cccc1');
+    assert.strictEqual(Object.keys(Molecule.perceiveAromaticity(r.m2)).length, 5);
+    assert.strictEqual(SmilesWriter.write(r.m2), r.written);
+});
+
+test('both ends of a substituted ring N=N bond are independent of input order', function() {
+    var r = rt('CN1=N(CC)C=CC=C1');
+    assert.strictEqual(rt('CCN1=N(C)C=CC=C1').written, r.written);
+    assert.strictEqual(SmilesWriter.write(r.m2), r.written);
+});
+
 // --- Charge preservation ---
 test('charge preserved: [NH4+]', function() {
     var r = rt('[NH4+]');
@@ -76,6 +97,23 @@ test('isotope preserved: [2H]', function() {
 });
 
 // --- Stereo @/@@ preservation ---
+test('rotating a ring of equivalent centres preserves its stereochemical canonical form', function() {
+    var r = rt('O[C@@H]1[C@H](O)[C@@H](O)[C@H]1O');
+    var rotated = rt('[C@@H]1(O)[C@@H](O)[C@@H](O)[C@@H]1O');
+    var alternating = rt('[C@@H]1(O)[C@@H](O)[C@H](O)[C@H]1O');
+    assert.strictEqual(SmilesWriter.write(r.m2), r.written);
+    assert.strictEqual(rotated.written, r.written);
+    assert.notStrictEqual(alternating.written, r.written);
+});
+
+test('reordering conflicting directional bonds preserves the E/Z read from the first mark', function() {
+    ['F/C=C(/Br)/Cl', 'F/C=C(/Br)/C=C/F', 'F/C=C/1/N=C(c2ccccc2)NC1=O'].forEach(function(smi) {
+        var r = rt(smi);
+        assert.deepStrictEqual(CIPStereo.ezDescriptors(r.m2), CIPStereo.ezDescriptors(r.m1), smi);
+        assert.strictEqual(SmilesWriter.write(r.m2), r.written);
+    });
+});
+
 test('chirality @@ preserved through round-trip', function() {
     var r = rt('[C@@H](F)(Cl)Br');
     var c = r.m2.atoms.find(function(a) { return a.symbol === 'C'; });

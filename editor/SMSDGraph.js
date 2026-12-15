@@ -190,6 +190,10 @@
             var atom = atoms[i];
             var anum = ATOMIC_NUMBERS[atom.symbol] || 0;
             this.atomicNum[i] = anum;
+            if (atom.rgroup || atom.alias) {
+                if (!this.atomLabels) this.atomLabels = {};
+                this.atomLabels[i] = global.Molecule.atomIdentity(atom);
+            }
             this.formalCharge[i] = atom.charge || 0;
             this.aromatic[i] = !!atom.aromatic;
             this.ring[i] = !!ringAtomSet[atom.id];
@@ -418,6 +422,8 @@
     // ========================================================================
 
     function atomsCompat(g1, i, g2, j, opts) {
+        if (opts.matchAtomType && (g1.atomLabels || g2.atomLabels) &&
+            (g1.atomLabels && g1.atomLabels[i]) !== (g2.atomLabels && g2.atomLabels[j])) return false;
         // Tautomer relaxation: C/N/O can interchange within tautomeric regions
         var tautRelax = opts.tautomerAware &&
             g1.tautomerClass && g2.tautomerClass &&
@@ -1338,6 +1344,66 @@
         return g.atomicNum[i] === 7 && g.aromatic[i] && g.ring[i] && g.degree[i] === 2;
     }
 
+    /** Shared non-backtracking assignment for template placement and search seeds. */
+    function greedyProbe(g1, g2, C, fuzzyTol) {
+        var n1 = g1.n, n2 = g2.n;
+        if (n1 === 0 || n2 === 0) { return {}; }
+        if (fuzzyTol === undefined) { fuzzyTol = 0; }
+
+        // Sort query atoms: ring first, then descending degree
+        var order = [];
+        for (var idx = 0; idx < n1; idx++) { order.push(idx); }
+        order.sort(function(a, b) {
+            var sa = (g1.ring[a] ? 1000 : 0) + g1.degree[a];
+            var sb = (g1.ring[b] ? 1000 : 0) + g1.degree[b];
+            return sb - sa;
+        });
+
+        var usedT = new Uint8Array(n2);
+        var mapping = {};
+        var fuzzyUsed = 0;
+
+        for (var oi = 0; oi < n1; oi++) {
+            var qi = order[oi];
+            var bestTj = -1, bestScore = -1, bestIsFuzzy = false;
+            for (var tj = 0; tj < n2; tj++) {
+                if (usedT[tj]) { continue; }
+                var exactMatch = atomsCompat(g1, qi, g2, tj, C);
+                var isFuzzy = false;
+                if (!exactMatch) {
+                    // Fuzzy atom tolerance: allow mismatch if within budget
+                    if (fuzzyTol > 0 && fuzzyUsed < fuzzyTol &&
+                        g1.degree[qi] > 0 && g2.degree[tj] > 0) {
+                        isFuzzy = true;
+                    } else {
+                        continue;
+                    }
+                }
+                var ok = true;
+                var nbs = g1.neighbors[qi];
+                for (var nb = 0; nb < nbs.length; nb++) {
+                    var qk = nbs[nb];
+                    if (!mapping.hasOwnProperty(qk)) { continue; }
+                    var tk = mapping[qk];
+                    var qOrd = g1.bondOrder(qi, qk), tOrd = g2.bondOrder(tj, tk);
+                    if ((qOrd === 0) !== (tOrd === 0)) { ok = false; break; }
+                    if (qOrd !== 0 && !bondsCompat(g1, qi, qk, g2, tj, tk, C)) { ok = false; break; }
+                }
+                if (!ok) { continue; }
+                var score = (isFuzzy ? -500 : 0)
+                          + (g2.ring[tj] === g1.ring[qi] ? 100 : 0)
+                          + (g2.degree[tj] === g1.degree[qi] ? 50 : 0)
+                          + Math.min(g1.degree[qi], g2.degree[tj]);
+                if (score > bestScore) { bestScore = score; bestTj = tj; bestIsFuzzy = isFuzzy; }
+            }
+            if (bestTj >= 0) {
+                mapping[qi] = bestTj; usedT[bestTj] = true;
+                if (bestIsFuzzy) { fuzzyUsed++; }
+            }
+        }
+        return mapping;
+    }
+
     // ========================================================================
     // Export
     // ========================================================================
@@ -1349,6 +1415,7 @@
         atomsCompat: atomsCompat,
         atomsCompatFast: atomsCompatFast,
         bondsCompat: bondsCompat,
+        greedyProbe: greedyProbe,
         nlfOk: nlfOk,
         buildNLF1: buildNLF1,
         buildNLF2: buildNLF2,

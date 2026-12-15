@@ -32,6 +32,8 @@
     var PLUS_COLOR = '#555';
     var CIP_FONT_SIZE = 9;
     var CIP_COLOR = '#888';
+    var R_GROUP_COLOR = '#7c3aed';
+    var NOTE_FONT_SIZE = 12;
 
     // v2.4.10: TRUE DARK drawing canvas. The editor inks its bonds, default
     // labels and arrows with `currentColor` so the dark-canvas CSS re-themes the
@@ -39,6 +41,22 @@
     // labels (Carbon / Hydrogen / the secondary grey) route through currentColor
     // too; saturated CPK heteroatom colours keep their hue (they read on dark).
     var _NEAR_BLACK = { '#333333': 1, '#666666': 1, '#333': 1, '#666': 1, '#000': 1, '#000000': 1 };
+    // A text size or font from a style, or this renderer's own default.
+    function styleSize(st, key) {
+        var v = st ? +st[key] : 0;
+        if (v > 0 && v <= 200) return v;
+        if (key === 'mapFontSize') return MAP_FONT_SIZE;
+        if (key === 'noteFontSize') return NOTE_FONT_SIZE;
+        if (key === 'titleFontSize') return MOL_NAME_FONT_SIZE;
+        return FONT_SIZE;
+    }
+    function styleFont(st) { return (st && st.fontFamily) || FONT_FAMILY; }
+
+    /** Shrink ink with short bonds, but keep labels readable and hit areas full size. */
+    function detailScale(renderer) {
+        return Math.max(0.72, Math.min(1, renderer.scale));
+    }
+
     function _rLabelColor(c) {
         return (typeof c === 'string' && _NEAR_BLACK[c.toLowerCase()]) ? 'currentColor' : c;
     }
@@ -122,6 +140,10 @@
         // element symbol (`{ C: '#ff0000' }`) or by mapNumber
         // (`{ '1': '#ff00ff' }`). Drawn at `_drawAtom` / `_drawBond`.
         this.colorOverrides = {};
+        // The colours and text this renderer draws with (Molecule.DRAW_STYLE
+        // with setStyle's overrides on top).
+        this.style = Molecule.drawStyle();
+        this.styleOverrides = null;
         // v2.0.63: master toggle for "show mapped atoms" — when true,
         // every atom with mapNumber > 0 also picks up a soft halo even
         // when component-pair halos are disabled. Useful when the user
@@ -187,14 +209,30 @@
         return g;
     };
 
+    // Set the colours and text to draw with: any subset of Molecule.DRAW_STYLE
+    // (null for the defaults). Returns the style in use; call render() after.
+    Renderer.prototype.setStyle = function(overrides) {
+        // A copy: later changes to the caller's object change neither the
+        // canvas nor the images saved from it.
+        this.styleOverrides = (overrides && typeof overrides === 'object') ? JSON.parse(JSON.stringify(overrides)) : null;
+        this.style = Molecule.drawStyle(overrides);
+        return this.style;
+    };
+
     Renderer.prototype.setMolecule = function(mol) {
+        if (this.molecule !== mol) this._fittedView = null;
         this.molecule = mol;
     };
 
     Renderer.prototype.setSize = function(w, h) {
+        var fit = this._fittedView;
         this.width = parseInt(w) || this.width;
         this.height = parseInt(h) || this.height;
         this.svg.setAttribute('viewBox', '0 0 ' + this.width + ' ' + this.height);
+        // Keep a fitted view responsive until the user pans or zooms.
+        if (fit && fit.scale === this.scale && fit.x === this.offsetX && fit.y === this.offsetY) {
+            this.centerMolecule(fit.limit);
+        }
     };
 
     // =========================================================================
@@ -211,6 +249,21 @@
 
         var mol = this.molecule;
 
+        // A position-variation '*' sits at the centroid of its endpoints;
+        // keep it there as the endpoints move.
+        if (mol.syncMulticentreStars) mol.syncMulticentreStars();
+        this._mcEndpoints = {};
+        this._mcStars = {};
+        for (var mi = 0; mi < mol.bonds.length; mi++) {
+            var mcb = mol.bonds[mi];
+            if (!mcb.endpoints || !mcb.endpoints.length || !mol.multicentreStar) continue;
+            var mcs = mol.multicentreStar(mcb);
+            if (mcs) this._mcStars[mcs.id] = true;
+            for (var me = 0; me < mcb.endpoints.length; me++) this._mcEndpoints[mcb.endpoints[me]] = true;
+        }
+
+        this._bcIndex = (this.showBondChanges || this.showReactionCenter) ? this._indexBondChanges() : null;
+
         // Cache ring info for bond rendering decisions. Pan/zoom and preview
         // renders no longer pay SSSR/template-centre costs unless the graph or
         // coordinates actually changed.
@@ -225,7 +278,7 @@
         }
         // v2.0.63: reaction-centre + mapped-atom overlays. Painted in
         // bgLayer so they sit behind bonds + atom labels.
-        if (this.showReactionCenter && this.bondChanges && this.bondChanges.length > 0) {
+        if (this.showReactionCenter && this._bcIndex) {
             this._drawReactionCenter();
         }
         if (this.showMappedAtoms) {
@@ -243,9 +296,13 @@
         }
 
         // Draw bonds (behind atoms)
+        var strokes = [];
         for (var i = 0; i < mol.bonds.length; i++) {
-            this._drawBond(mol.bonds[i]);
+            this._drawBond(mol.bonds[i], strokes);
         }
+        Molecule.gapCrossingBonds(strokes, function(s, dash) {
+            s.line.setAttribute('stroke-dasharray', dash);
+        });
 
         // Draw atoms
         for (var i = 0; i < mol.atoms.length; i++) {
@@ -279,6 +336,16 @@
         // v2.0.29: Curly electron-flow arrows for mechanism annotations.
         if (mol.curlyArrows && mol.curlyArrows.length > 0) {
             this._drawCurlyArrows(mol);
+        }
+
+        // R-group definitions: each member fragment boxed and labelled "Rn =".
+        if (mol.hasRgroupDefinitions && mol.hasRgroupDefinitions()) {
+            this._drawRgroupMembers(mol);
+        }
+
+        // Free-text notes placed with the Text tool.
+        if (mol.notes && mol.notes.length) {
+            this._drawNotes(mol);
         }
 
         // Draw molecule name below structure
@@ -395,11 +462,12 @@
      * neutral grey halo. paletteIndex >= palette.length wraps modulo.
      */
     Renderer.prototype._haloColorForPair = function(pair, fallbackIdx) {
+        var st = this.style || Molecule.DRAW_STYLE;
         if (pair && pair.color) return pair.color;
         var idx = (pair && typeof pair.paletteIndex === 'number') ? pair.paletteIndex : fallbackIdx;
         if (idx === undefined || idx === null) idx = fallbackIdx;
-        if (idx < 0) return COMPONENT_PAIR_NEUTRAL;
-        return COMPONENT_PAIR_PALETTE[idx % COMPONENT_PAIR_PALETTE.length];
+        if (idx < 0) return st.pairNeutral;
+        return st.pairs[idx % st.pairs.length];
     };
 
     /**
@@ -429,21 +497,69 @@
         }
     };
 
-    // v2.0.63: reaction-centre overlay. Each bondChanges entry names
-    // two atom ids (atom1, atom2); the union of those is the set of
-    // "atoms that participate in a bond change" — the textbook
-    // reaction centre. We paint a dashed amber ring (8px stroke,
-    // 12px radius) on each so the user can see at a glance which
-    // atoms got moved, added, or whose connectivity changed.
-    Renderer.prototype._drawReactionCenter = function() {
-        if (!this.bondChanges || !this.bondChanges.length || !this.molecule) { return; }
-        var mol = this.molecule;
-        var ids = {};
-        for (var i = 0; i < this.bondChanges.length; i++) {
-            var bc = this.bondChanges[i];
-            if (bc.atom1 !== undefined) { ids[bc.atom1] = true; }
-            if (bc.atom2 !== undefined) { ids[bc.atom2] = true; }
+    // A bond change as the mapper gives it ({type, reactantBond,
+    // productBond, atoms}) or in the older {kind, atom1, atom2} form: its
+    // colour key, the bond ids it names and the atoms it touches.
+    function bondChangeParts(mol, bc) {
+        var bondIds = [], atoms = [];
+        if (!bc) { return { kind: '', bondIds: bondIds, atoms: atoms }; }
+        [bc.reactantBond, bc.productBond].forEach(function(id) {
+            if (id === undefined || id === null) { return; }
+            bondIds.push(id);
+            var b = mol.getBond ? mol.getBond(id) : null;
+            if (b) { atoms.push(b.atom1, b.atom2); }
+        });
+        (bc.atoms || []).concat([bc.atom1, bc.atom2, bc.atom, bc.productAtom]).forEach(function(id) {
+            if (id !== undefined && id !== null) { atoms.push(id); }
+        });
+        return { kind: bc.type || bc.kind || '', bondIds: bondIds, atoms: atoms };
+    }
+
+    // A fingerprint of the bonds, taken when bond changes are set, so changes
+    // from an atom mapping are not drawn on a structure edited since.
+    Renderer.bondKey = function(mol) {
+        var parts = [];
+        for (var i = 0; mol && i < mol.bonds.length; i++) {
+            var b = mol.bonds[i];
+            parts.push(b.id + ':' + b.atom1 + '-' + b.atom2 + ':' + b.type);
         }
+        return parts.join(',');
+    };
+
+    // The bond changes that still fit the structure: [] once it was edited.
+    Renderer.prototype.liveBondChanges = function() {
+        if (!this.bondChanges || !this.bondChanges.length || !this.molecule) { return []; }
+        if (this.bondChangesKey && Renderer.bondKey(this.molecule) !== this.bondChangesKey) { return []; }
+        return this.bondChanges;
+    };
+
+    // Bond kind by bond id and by atom pair, and the reaction-centre atoms,
+    // built once per render.
+    Renderer.prototype._indexBondChanges = function() {
+        var live = this.liveBondChanges();
+        if (!live.length) { return null; }
+        var idx = { byBond: {}, byPair: {}, atoms: {} };
+        for (var i = 0; i < live.length; i++) {
+            var bc = live[i];
+            var parts = bondChangeParts(this.molecule, bc);
+            for (var j = 0; j < parts.bondIds.length; j++) { idx.byBond[parts.bondIds[j]] = parts.kind; }
+            if (bc && bc.atom1 !== undefined && bc.atom2 !== undefined) {
+                idx.byPair[Math.min(bc.atom1, bc.atom2) + '-' + Math.max(bc.atom1, bc.atom2)] = parts.kind;
+            }
+            for (var k = 0; k < parts.atoms.length; k++) { idx.atoms[parts.atoms[k]] = true; }
+        }
+        return idx;
+    };
+
+    // v2.0.63: reaction-centre overlay: the atoms that take part in a bond
+    // change (the reaction centre) get a dashed amber ring (8px stroke,
+    // 12px radius) so the user can see at a glance which atoms got moved,
+    // added, or whose connectivity changed.
+    Renderer.prototype._drawReactionCenter = function() {
+        var st = this.style || Molecule.DRAW_STYLE;
+        if (!this._bcIndex || !this.molecule) { return; }
+        var mol = this.molecule;
+        var ids = this._bcIndex ? this._bcIndex.atoms : {};
         for (var aid in ids) {
             if (!ids.hasOwnProperty(aid)) { continue; }
             var atom = mol.getAtom(+aid);
@@ -453,7 +569,7 @@
             ring.setAttribute('cy', this._ty(atom.y));
             ring.setAttribute('r', 12 * this.scale);
             ring.setAttribute('fill', 'none');
-            ring.setAttribute('stroke', '#f59e0b');
+            ring.setAttribute('stroke', st.reactionCentre);
             ring.setAttribute('stroke-width', 2);
             ring.setAttribute('stroke-dasharray', '4 2');
             ring.setAttribute('opacity', '0.85');
@@ -469,6 +585,7 @@
     // useful when the user wants to see "which atoms got mapped" via
     // a single toggle even without the full sub-fragment view.
     Renderer.prototype._drawMappedAtomHalos = function() {
+        var st = this.style || Molecule.DRAW_STYLE;
         if (!this.molecule) { return; }
         var atoms = this.molecule.atoms;
         for (var i = 0; i < atoms.length; i++) {
@@ -477,7 +594,7 @@
             // colorOverrides may target this atom by mapNumber.
             var col = (this.colorOverrides && this.colorOverrides[String(atom.mapNumber)]) ||
                       (this.colorOverrides && this.colorOverrides[atom.symbol]) ||
-                      '#a5f3fc';   // soft teal default
+                      st.mappedAtom;
             var halo = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
             halo.setAttribute('cx', this._tx(atom.x));
             halo.setAttribute('cy', this._ty(atom.y));
@@ -583,6 +700,7 @@
      * to SEARCH_MATCH_FLASH and settles back. Honours reduced-motion.
      */
     Renderer.prototype._drawSearchMatchAtomHalo = function(cx, cy, kind, matchTs) {
+        var st = this.style || Molecule.DRAW_STYLE, SEARCH_MATCH_RING = st.searchMatch;
         var animate = this._shouldAnimateSearchMatch(matchTs);
 
         // Outer soft pale-teal disc.
@@ -616,6 +734,7 @@
      * SEARCH_MATCH_FLASH and settles. Honours reduced-motion.
      */
     Renderer.prototype._drawSearchMatchBondGlow = function(x1, y1, x2, y2, kind, matchTs) {
+        var st = this.style || Molecule.DRAW_STYLE, SEARCH_MATCH_RING = st.searchMatch;
         var animate = this._shouldAnimateSearchMatch(matchTs);
 
         var under = this._line(x1, y1, x2, y2, SEARCH_MATCH_FILL, 7, 'round');
@@ -682,7 +801,8 @@
     // =========================================================================
     // Bond rendering
     // =========================================================================
-    Renderer.prototype._drawBond = function(bond) {
+    Renderer.prototype._drawBond = function(bond, strokes) {
+        var st = this.style || Molecule.DRAW_STYLE, HIGHLIGHT_COLOR = st.highlight, SELECT_COLOR = st.selection;
         var mol = this.molecule;
         var a1 = mol.getAtom(bond.atom1);
         var a2 = mol.getAtom(bond.atom2);
@@ -702,30 +822,25 @@
         x1 += nx * trim1; y1 += ny * trim1;
         x2 -= nx * trim2; y2 -= ny * trim2;
 
-        var color = bond.highlighted ? HIGHLIGHT_COLOR : (bond.selected ? SELECT_COLOR : 'currentColor');
-        var strokeWidth = bond.selected ? 2.5 : 1.8;
+        var color = bond.highlighted ? HIGHLIGHT_COLOR : (bond.selected ? SELECT_COLOR : (st.bond || 'currentColor'));
+        var detail = detailScale(this);
+        var strokeWidth = bond.selected ? 2.5 : 1.8 * detail;
 
-        // v2.0.63: bond-change overlay. When showBondChanges is on, look up
-        // this bond in this.bondChanges and override the stroke colour by
-        // kind: red for cleaved, green for formed, amber for order-change.
-        // The lookup is by atom-pair (atom1, atom2) since bond.id may not
-        // match the bondChanges entry's bondId across canon transforms.
-        if (this.showBondChanges && this.bondChanges && this.bondChanges.length) {
-            for (var bci = 0; bci < this.bondChanges.length; bci++) {
-                var bc = this.bondChanges[bci];
-                var matches = (bc.atom1 === bond.atom1 && bc.atom2 === bond.atom2) ||
-                              (bc.atom1 === bond.atom2 && bc.atom2 === bond.atom1);
-                if (!matches) { continue; }
-                if (bc.kind === 'cleaved' || bc.kind === 'cleavage') {
-                    color = '#dc2626'; strokeWidth = 2.8;
-                } else if (bc.kind === 'formed' || bc.kind === 'formation') {
-                    color = '#16a34a'; strokeWidth = 2.8;
-                } else if (bc.kind === 'orderChange' || bc.kind === 'order') {
-                    color = '#f59e0b'; strokeWidth = 2.5;
-                } else if (bc.kind === 'stereoChange' || bc.kind === 'stereo') {
-                    color = '#7c3aed'; strokeWidth = 2.2;
-                }
-                break;
+        // v2.0.63: bond-change overlay. When showBondChanges is on, a bond
+        // named by a bond change (by id, or by its two atoms in the older
+        // form) is stroked by kind with the style's cleaved / formed / order /
+        // stereo colour.
+        if (this.showBondChanges && this._bcIndex) {
+            var kind = this._bcIndex.byBond[bond.id] ||
+                this._bcIndex.byPair[Math.min(bond.atom1, bond.atom2) + '-' + Math.max(bond.atom1, bond.atom2)];
+            if (kind === 'cleaved' || kind === 'cleavage') {
+                color = st.cleaved; strokeWidth = 2.8;
+            } else if (kind === 'formed' || kind === 'formation') {
+                color = st.formed; strokeWidth = 2.8;
+            } else if (kind === 'orderChange' || kind === 'order') {
+                color = st.order; strokeWidth = 2.5;
+            } else if (kind === 'stereoChange' || kind === 'stereo') {
+                color = st.stereo; strokeWidth = 2.2;
             }
         }
 
@@ -789,19 +904,31 @@
             nx = -nx; ny = -ny;
         }
 
+        var single = null, spread = 0, inkLength = len - trim1 - trim2;
         if (depict.stereo === Molecule.STEREO_WEDGE) {
             this._drawWedgeBond(x1, y1, x2, y2, color, this.bondLayer);
         } else if (depict.stereo === Molecule.STEREO_DASH) {
-            this._drawDashBond(x1, y1, x2, y2, color, this.bondLayer);
+            // Shorten only the ink, not the hit target.
+            var wideTrim = depict.fromAtomId === bond.atom2 ? trim1 : trim2;
+            var inset = Molecule.hashLabelInset(nx, ny, wideTrim, styleSize(st, 'fontSize') * detail, inkLength);
+            inkLength -= inset;
+            this._drawDashBond(x1, y1, x2 - nx * inset, y2 - ny * inset, color, this.bondLayer);
         } else if (bond.type === Molecule.BOND_SINGLE) {
-            this.bondLayer.appendChild(this._line(x1, y1, x2, y2, color, strokeWidth));
+            single = this._line(x1, y1, x2, y2, color, strokeWidth);
+            this.bondLayer.appendChild(single);
         } else if (bond.type === Molecule.BOND_DOUBLE) {
-            this._drawDoubleBond(bond, x1, y1, x2, y2, nx, ny, color, strokeWidth);
+            spread = this._drawDoubleBond(bond, x1, y1, x2, y2, nx, ny, color, strokeWidth);
         } else if (bond.type === Molecule.BOND_TRIPLE) {
-            var px = -ny * TRIPLE_BOND_GAP, py = nx * TRIPLE_BOND_GAP;
+            spread = TRIPLE_BOND_GAP * detail;
+            var px = -ny * spread, py = nx * spread;
             this.bondLayer.appendChild(this._line(x1, y1, x2, y2, color, strokeWidth));
             this.bondLayer.appendChild(this._line(x1 + px, y1 + py, x2 + px, y2 + py, color, strokeWidth * 0.7));
             this.bondLayer.appendChild(this._line(x1 - px, y1 - py, x2 - px, y2 - py, color, strokeWidth * 0.7));
+        }
+
+        if (strokes && inkLength > 0) {
+            strokes.push({ bond: bond, x: x1, y: y1, nx: nx, ny: ny, len: inkLength,
+                line: single, width: strokeWidth + 2 * spread, wedge: depict.stereo ? WEDGE_WIDTH * detail : 0 });
         }
 
         // Hit target (invisible wider line for easier clicking)
@@ -817,9 +944,11 @@
      * MOL-imported wedge/dash bonds still fall back to bond.stereo.
      */
     Renderer.prototype._bondStereoDepiction = function(bond) {
+        // A / or \ mark from SMILES (stereoKind 'directional') says which side
+        // of a double bond a substituent is on; it is drawn as a plain bond.
         var stereo = (bond.depictStereo !== undefined && bond.depictStereo !== 0)
             ? bond.depictStereo
-            : bond.stereo;
+            : (bond.stereoKind === 'directional' ? Molecule.STEREO_NONE : bond.stereo);
         return {
             stereo: stereo || Molecule.STEREO_NONE,
             fromAtomId: bond.depictStereoFromAtom
@@ -833,6 +962,7 @@
      */
     Renderer.prototype._drawDoubleBond = function(bond, x1, y1, x2, y2, nx, ny, color, strokeWidth) {
         var ringInfo = this._findRingForBond(bond);
+        var gap = DOUBLE_BOND_GAP * detailScale(this) * (ringInfo ? 1.5 : 1);
 
         if (ringInfo) {
             // Offset double bond: main bond on center line, second bond toward ring center
@@ -849,8 +979,8 @@
             var dot = toCx * perpX + toCy * perpY;
             var sign = dot >= 0 ? 1 : -1;
 
-            var offsetX = perpX * DOUBLE_BOND_GAP * 1.5 * sign;
-            var offsetY = perpY * DOUBLE_BOND_GAP * 1.5 * sign;
+            var offsetX = perpX * gap * sign;
+            var offsetY = perpY * gap * sign;
 
             // Main bond
             this.bondLayer.appendChild(this._line(x1, y1, x2, y2, color, strokeWidth));
@@ -865,10 +995,11 @@
             this.bondLayer.appendChild(this._line(sx, sy, ex, ey, color, strokeWidth * 0.8));
         } else {
             // Symmetric double bond (chain)
-            var px = -ny * DOUBLE_BOND_GAP, py = nx * DOUBLE_BOND_GAP;
+            var px = -ny * gap, py = nx * gap;
             this.bondLayer.appendChild(this._line(x1 + px, y1 + py, x2 + px, y2 + py, color, strokeWidth));
             this.bondLayer.appendChild(this._line(x1 - px, y1 - py, x2 - px, y2 - py, color, strokeWidth));
         }
+        return gap;
     };
 
     /**
@@ -896,7 +1027,7 @@
         var len = Math.sqrt(dx * dx + dy * dy);
         if (len < 0.5) return;
         var nx = -dy / len, ny = dx / len;
-        var w = WEDGE_WIDTH;
+        var w = WEDGE_WIDTH * detailScale(this);
 
         // Smooth filled wedge with gradient-like appearance
         var points = x1 + ',' + y1 + ' ' +
@@ -916,13 +1047,13 @@
         var len = Math.sqrt(dx * dx + dy * dy);
         if (len < 0.5) return;
         var nx = -dy / len, ny = dx / len;
-        var segments = 7;
+        var segments = 7, detail = detailScale(this);
         // Draw tapered dashes from narrow (start) to wide (end)
         for (var i = 1; i <= segments; i++) {
             var t = i / segments;
             var cx = x1 + dx * t, cy = y1 + dy * t;
-            var w = WEDGE_WIDTH * t;
-            var dash = this._line(cx - nx * w, cy - ny * w, cx + nx * w, cy + ny * w, color, 1.5);
+            var w = WEDGE_WIDTH * detail * t;
+            var dash = this._line(cx - nx * w, cy - ny * w, cx + nx * w, cy + ny * w, color, 1.5 * detail);
             dash.setAttribute('stroke-linecap', 'round');
             layer.appendChild(dash);
         }
@@ -932,6 +1063,9 @@
     // Atom rendering
     // =========================================================================
     Renderer.prototype._drawAtom = function(atom) {
+        var detail = detailScale(this), labelPad = LABEL_PAD * detail;
+        var st = this.style || Molecule.DRAW_STYLE, FONT_SIZE = styleSize(st, 'fontSize') * detail;
+        var HIGHLIGHT_COLOR = st.highlight, MAP_COLOR = st.mapNumber, MAP_FONT_SIZE = styleSize(st, 'mapFontSize'), R_GROUP_COLOR = st.rgroup, SELECT_COLOR = st.selection;
         var x = this._tx(atom.x);
         var y = this._ty(atom.y);
         var elem = atom.getElement();
@@ -984,24 +1118,51 @@
             this.bgLayer.appendChild(qCircle);
         }
 
+        // Position-variation endpoint: a dashed ring marks each atom the
+        // substituent may sit on.
+        if (this._mcEndpoints && this._mcEndpoints[atom.id]) {
+            var epMark = this._circle(x, y, 7, 'none', SELECT_COLOR, 0.9);
+            epMark.setAttribute('stroke-dasharray', '2,2');
+            epMark.setAttribute('stroke-width', '1.4');
+            epMark.setAttribute('class', 'bime-mc-endpoint');
+            this.bgLayer.appendChild(epMark);
+        }
+        // The '*' end of a position-variation bond is a point, not an atom:
+        // it draws no label, only a small dot where the bond ends.
+        var isMcStar = !!(this._mcStars && this._mcStars[atom.id]);
+        if (isMcStar) {
+            var dot = this._circle(x, y, 2.6, SELECT_COLOR, 'none');
+            dot.setAttribute('class', 'bime-mc-centre');
+            this.atomLayer.appendChild(dot);
+        }
+        var displaySym = Molecule.displaySymbol ? Molecule.displaySymbol(atom) : atom.symbol;
+        var elemColor = (st.atoms && st.atoms[atom.symbol]) || _rLabelColor(elem.color);
+        var labelColor = atom.symbol === 'R#' ? R_GROUP_COLOR : elemColor;
+
         // Only draw label for non-carbon atoms, or carbon with charge/isotope/no bonds
-        var showLabel = atom.symbol !== 'C' || atom.charge !== 0 || atom.isotope > 0 || mol.degree(atom.id) === 0;
+        var showLabel = !isMcStar &&
+            (atom.symbol !== 'C' || atom.charge !== 0 || atom.isotope > 0 || mol.degree(atom.id) === 0);
+        var hLabelDir = null;      // side the H label went to, for the map number
+
+        if (atom.attachPoint && !isMcStar) {
+            this._drawAttachmentPoints(atom, x, y, showLabel ? this._estimateTextWidth(displaySym) / 2 + labelPad : 2);
+        }
 
         if (showLabel) {
             // White background behind label
-            var textWidth = this._estimateTextWidth(atom.symbol);
-            this.atomLayer.appendChild(this._rect(x - textWidth / 2 - LABEL_PAD, y - FONT_SIZE / 2 - 2,
-                textWidth + LABEL_PAD * 2, FONT_SIZE + 4, 'var(--color-bg, white)', 'none'));
+            var textWidth = this._estimateTextWidth(displaySym);
+            this.atomLayer.appendChild(this._rect(x - textWidth / 2 - labelPad, y - FONT_SIZE / 2 - 2,
+                textWidth + labelPad * 2, FONT_SIZE + 4, 'var(--color-bg, white)', 'none'));
 
             // Atom label
-            var label = this._text(x, y + FONT_SIZE * 0.35, atom.symbol, _rLabelColor(elem.color), FONT_SIZE, 'bold');
+            var label = this._text(x, y + FONT_SIZE * 0.35, displaySym, labelColor, FONT_SIZE, 'bold');
             this.atomLayer.appendChild(label);
 
             // Charge
             if (atom.charge !== 0) {
                 var chargeStr = atom.charge > 0 ? (atom.charge === 1 ? '+' : atom.charge + '+') :
                     (atom.charge === -1 ? '−' : Math.abs(atom.charge) + '−');
-                var chargeLabel = this._text(x + textWidth / 2 + 2, y - FONT_SIZE * 0.2, chargeStr, _rLabelColor(elem.color), 9);
+                var chargeLabel = this._text(x + textWidth / 2 + 2, y - FONT_SIZE * 0.2, chargeStr, elemColor, 9);
                 this.atomLayer.appendChild(chargeLabel);
             }
 
@@ -1015,9 +1176,10 @@
                     var hTextW = this._estimateTextWidth(hStr) + (hCountStr ? this._estimateTextWidth(hCountStr) * 0.6 : 0);
 
                     var hx, hy, hAnchor;
+                    hLabelDir = hDir;
                     if (hDir === 'left') {
                         // Place H to the left of the atom symbol
-                        hx = x - textWidth / 2 - (atom.charge !== 0 ? 10 : 2) - hTextW / 2;
+                        hx = x - textWidth / 2 - (atom.charge !== 0 ? 10 : 2);
                         hy = y + FONT_SIZE * 0.35;
                         hAnchor = 'end';
                     } else if (hDir === 'up') {
@@ -1030,21 +1192,19 @@
                         hAnchor = 'middle';
                     } else {
                         // Default: right
-                        hx = x + textWidth / 2 + (atom.charge !== 0 ? 10 : 2) + hTextW / 2;
+                        hx = x + textWidth / 2 + (atom.charge !== 0 ? 10 : 2);
                         hy = y + FONT_SIZE * 0.35;
                         hAnchor = 'start';
                     }
 
                     // White background behind H label
                     if (hDir === 'left' || hDir === 'right') {
-                        var bgX = hDir === 'right' ?
-                            x + textWidth / 2 + (atom.charge !== 0 ? 10 : 2) :
-                            x - textWidth / 2 - (atom.charge !== 0 ? 10 : 2) - hTextW;
+                        var bgX = hDir === 'right' ? hx : hx - hTextW;
                         this.atomLayer.appendChild(this._rect(bgX - 1, y - FONT_SIZE / 2 - 2,
                             hTextW + 2, FONT_SIZE + 4, 'var(--color-bg, white)', 'none'));
                     }
 
-                    var hLabel = this._text(hx, hy, hStr + hCountStr, 'currentColor', HYDROGEN_FONT_SIZE);
+                    var hLabel = this._text(hx, hy, hStr + hCountStr, 'currentColor', HYDROGEN_FONT_SIZE * detail);
                     if (hAnchor !== 'middle') hLabel.setAttribute('text-anchor', hAnchor);
                     this.atomLayer.appendChild(hLabel);
                 }
@@ -1052,28 +1212,39 @@
 
             // Isotope
             if (atom.isotope > 0) {
-                var isoLabel = this._text(x - textWidth / 2 - 4, y - FONT_SIZE * 0.2, '' + atom.isotope, _rLabelColor(elem.color), 9);
+                var isoLabel = this._text(x - textWidth / 2 - 4, y - FONT_SIZE * 0.2, '' + atom.isotope, elemColor, 9);
                 isoLabel.setAttribute('text-anchor', 'end');
                 this.atomLayer.appendChild(isoLabel);
             }
         }
 
-        // Atom-atom mapping number — larger teal label below the atom
+        // Atom-atom mapping number — larger teal label below the atom, or in
+        // the widest free gap when its H label or a bond is below it (an OH
+        // whose H sits underneath used to read "O:3").
         if (this.showMapNumbers && atom.mapNumber > 0) {
             var isMapHL = atom.mapHighlighted && atom.highlighted;
-            var mapFS = isMapHL ? 14 : MAP_FONT_SIZE;
-            var mapY = y + FONT_SIZE + 6;
+            var mapFS = isMapHL ? MAP_FONT_SIZE + 2 : MAP_FONT_SIZE;
             // Background pill for readability
             var mapText = '' + atom.mapNumber;
             var mapW = mapText.length * mapFS * 0.65 + 6;
+            var mapX = x;
+            var mapY = y + FONT_SIZE + 6;
+            var mapAngle = Renderer.mapNumberAngle(mol, atom, showLabel ? hLabelDir : null);
+            if (mapAngle !== Math.PI / 2) {
+                // Same distance as below, on an ellipse that clears the symbol.
+                var mapDown = FONT_SIZE + 6 - mapFS * 0.2 + 2;      // pill centre when below
+                var mapSide = (showLabel ? this._estimateTextWidth(displaySym) / 2 + labelPad : 4) + mapW / 2 + 2;
+                mapX = x + Math.cos(mapAngle) * mapSide;
+                mapY = y + Math.sin(mapAngle) * mapDown + (FONT_SIZE + 6 - mapDown);
+            }
             var pillColor = isMapHL ? SELECT_COLOR : 'var(--color-bg, white)';
-            var mapBg = this._rect(x - mapW / 2, mapY - mapFS * 0.7,
+            var mapBg = this._rect(mapX - mapW / 2, mapY - mapFS * 0.7,
                 mapW, mapFS + 4, pillColor, 'none');
             mapBg.style.opacity = isMapHL ? '0.2' : '0.85';
             mapBg.setAttribute('rx', '3');
             mapBg.setAttribute('ry', '3');
             this.atomLayer.appendChild(mapBg);
-            var mapLabel = this._text(x, mapY + mapFS * 0.3, mapText, MAP_COLOR, mapFS, 'bold');
+            var mapLabel = this._text(mapX, mapY + mapFS * 0.3, mapText, MAP_COLOR, mapFS, 'bold');
             mapLabel.setAttribute('font-family', FONT_MONO);
             this.atomLayer.appendChild(mapLabel);
         }
@@ -1108,32 +1279,129 @@
      * Returns 'right', 'left', 'up', or 'down'.
      */
     Renderer.prototype._hydrogenDirection = function(atom, mol) {
-        var neighbors = mol.getNeighbors(atom.id);
-        if (neighbors.length === 0) return 'right';
+        return Molecule.hydrogenLabelSide(mol, atom);
+    };
 
-        // Compute average direction of bonds
-        var sumX = 0, sumY = 0;
-        for (var i = 0; i < neighbors.length; i++) {
-            var n = mol.getAtom(neighbors[i]);
-            if (!n) continue;
-            var dx = n.x - atom.x;
-            var dy = n.y - atom.y;
-            var len = Math.sqrt(dx * dx + dy * dy);
-            if (len > 0) { sumX += dx / len; sumY += dy / len; }
-        }
-
-        // Place H opposite to the average bond direction
-        var angle = Math.atan2(-sumY, -sumX); // opposite direction
-        // Snap to cardinal direction
-        if (angle > -Math.PI / 4 && angle <= Math.PI / 4) return 'right';
-        if (angle > Math.PI / 4 && angle <= 3 * Math.PI / 4) return 'down';
-        if (angle > -3 * Math.PI / 4 && angle <= -Math.PI / 4) return 'up';
-        return 'left';
+    /**
+     * Direction (radians, screen axes: y down) for an atom's map number;
+     * see Molecule.mapNumberAngle. Shared with ImageExport so SVG exports
+     * place map numbers the same way.
+     */
+    Renderer.mapNumberAngle = function(mol, atom, hLabelDir) {
+        return Molecule.mapNumberAngle(mol, atom, hLabelDir);
     };
 
     Renderer.prototype._labelRadius = function(atom) {
         if (atom.symbol === 'C' && atom.charge === 0 && atom.isotope === 0 && this.molecule.degree(atom.id) > 0) return 0;
-        return this._estimateTextWidth(atom.symbol) / 2 + LABEL_PAD;
+        if (this._mcStars && this._mcStars[atom.id]) return 0;
+        var sym = Molecule.displaySymbol ? Molecule.displaySymbol(atom) : atom.symbol;
+        return this._estimateTextWidth(sym) / 2 + LABEL_PAD * detailScale(this);
+    };
+
+    // R-group member attachment point: a short bond ending in a wavy line,
+    // numbered 1 or 2, drawn where the atom has most room.
+    Renderer.prototype._drawAttachmentPoints = function(atom, x, y, startR) {
+        var st = this.style || Molecule.DRAW_STYLE, R_GROUP_COLOR = st.rgroup;
+        var ap = atom.attachPoint;
+        var which = ap === 3 ? [1, 2] : [ap];
+        var angles = this.molecule.freeAngles(atom.id, which.length);
+        var len = BOND_LENGTH * 0.55 * this.scale;
+        for (var i = 0; i < which.length; i++) {
+            var ang = angles[i];
+            var cx = Math.cos(ang), cy = Math.sin(ang);
+            var sx = x + cx * startR, sy = y + cy * startR;
+            var ex = x + cx * (startR + len), ey = y + cy * (startR + len);
+            var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            g.setAttribute('class', 'bime-attach-point');
+            g.setAttribute('data-attach-point', String(which[i]));
+            g.appendChild(this._line(sx, sy, ex, ey, 'currentColor', 1.6));
+            // Wavy line across the bond end.
+            var px = -cy, py = cx, w = 7, d = '';
+            for (var k = 0; k <= 4; k++) {
+                var t = (k / 4) * 2 - 1;
+                var off = (k % 2 === 0 ? 1 : -1) * 2.2;
+                var qx = ex + px * w * t + cx * off, qy = ey + py * w * t + cy * off;
+                d += (k === 0 ? 'M' : 'L') + qx.toFixed(1) + ' ' + qy.toFixed(1) + ' ';
+            }
+            var wave = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            wave.setAttribute('d', d.trim());
+            wave.setAttribute('fill', 'none');
+            wave.setAttribute('stroke', 'currentColor');
+            wave.setAttribute('stroke-width', '1.4');
+            wave.setAttribute('stroke-linejoin', 'round');
+            g.appendChild(wave);
+            var num = this._text(ex + cx * 9, ey + cy * 9 + 3.5, String(which[i]), R_GROUP_COLOR, 10, 'bold');
+            g.appendChild(num);
+            this.atomLayer.appendChild(g);
+        }
+    };
+
+    Renderer.prototype._drawRgroupMembers = function(mol) {
+        var st = this.style || Molecule.DRAW_STYLE, R_GROUP_COLOR = st.rgroup;
+        var defs = mol.rgroupDefinitions();
+        for (var n in defs) {
+            if (!defs.hasOwnProperty(n)) continue;
+            for (var i = 0; i < defs[n].length; i++) {
+                var ids = defs[n][i];
+                var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+                for (var k = 0; k < ids.length; k++) {
+                    var a = mol.getAtom(ids[k]);
+                    var sx = this._tx(a.x), sy = this._ty(a.y);
+                    if (sx < minX) minX = sx; if (sx > maxX) maxX = sx;
+                    if (sy < minY) minY = sy; if (sy > maxY) maxY = sy;
+                }
+                var pad = 16;
+                var box = this._rect(minX - pad, minY - pad, maxX - minX + 2 * pad, maxY - minY + 2 * pad, 'none', R_GROUP_COLOR);
+                box.setAttribute('stroke-dasharray', '4,3');
+                box.setAttribute('rx', '6');
+                box.setAttribute('class', 'bime-rgroup-member');
+                box.style.opacity = '0.7';
+                this.bgLayer.appendChild(box);
+                var lbl = this._text(minX - pad - 4, (minY + maxY) / 2 + 4, 'R' + n + ' =', R_GROUP_COLOR, 12, 'bold');
+                lbl.setAttribute('text-anchor', 'end');
+                this.atomLayer.appendChild(lbl);
+            }
+        }
+    };
+
+    // Free-text notes: drawn where they were placed, in molecule space.
+    Renderer.prototype._drawNotes = function(mol) {
+        var st = this.style || Molecule.DRAW_STYLE, NOTE_FONT_SIZE = styleSize(st, 'noteFontSize');
+        for (var i = 0; i < mol.notes.length; i++) {
+            var n = mol.notes[i];
+            if (!n || !n.text) continue;
+            var nx = this._tx(n.x), ny = this._ty(n.y);
+            var w = n.text.length * NOTE_FONT_SIZE * 0.55 + 10;
+            var h = NOTE_FONT_SIZE + 8;
+            // Same pill as the molecule name, so notes read on any canvas.
+            var bg = this._rect(nx - 5, ny - NOTE_FONT_SIZE - 2, w, h, 'rgba(255,255,255,0.85)', 'none');
+            bg.setAttribute('rx', '3');
+            bg.setAttribute('ry', '3');
+            this.overlayLayer.appendChild(bg);
+            var t = this._text(nx, ny, n.text, 'currentColor', NOTE_FONT_SIZE);
+            t.setAttribute('text-anchor', 'start');
+            t.setAttribute('class', 'bime-note');
+            t.setAttribute('font-style', 'italic');
+            this.overlayLayer.appendChild(t);
+            var hit = this._rect(nx - 5, ny - NOTE_FONT_SIZE - 2, w, h, 'transparent', 'none');
+            hit.setAttribute('data-note-id', n.id);
+            this.overlayLayer.appendChild(hit);
+        }
+    };
+
+    // The note under a point given in molecule coordinates, or null.
+    Renderer.prototype.noteAt = function(mx, my) {
+        var st = this.style || Molecule.DRAW_STYLE, NOTE_FONT_SIZE = styleSize(st, 'noteFontSize');
+        var mol = this.molecule;
+        if (!mol || !mol.notes) return null;
+        var sx = this._tx(mx), sy = this._ty(my);
+        for (var i = mol.notes.length - 1; i >= 0; i--) {
+            var n = mol.notes[i];
+            var nx = this._tx(n.x), ny = this._ty(n.y);
+            var w = (n.text || '').length * NOTE_FONT_SIZE * 0.55 + 10;
+            if (sx >= nx - 5 && sx <= nx - 5 + w && sy >= ny - NOTE_FONT_SIZE - 2 && sy <= ny + 6) return n;
+        }
+        return null;
     };
 
     // =========================================================================
@@ -1144,7 +1412,7 @@
         var x1 = this._tx(arrow.x1), y1 = this._ty(arrow.y1);
         var x2 = this._tx(arrow.x2), y2 = this._ty(arrow.y2);
         var isRetro = (arrow.type === 'retro');
-        var arrowColor = 'currentColor';
+        var arrowColor = (this.style && this.style.bond) || 'currentColor';
 
         var dx = x2 - x1, dy = y2 - y1;
         var len = Math.sqrt(dx * dx + dy * dy);
@@ -1211,6 +1479,7 @@
     // "+" sign between multi-component reactants / products
     // =========================================================================
     Renderer.prototype._drawPlusSign = function(pos) {
+        var st = this.style || Molecule.DRAW_STYLE, PLUS_COLOR = st.plus;
         var x = this._tx(pos.x);
         var y = this._ty(pos.y);
         var plusLabel = this._text(x, y + PLUS_FONT_SIZE * 0.35, '+', PLUS_COLOR, PLUS_FONT_SIZE, 'bold');
@@ -1226,6 +1495,7 @@
      * Labels are rendered in small italic grey text on the overlay layer.
      */
     Renderer.prototype._drawCipLabels = function(mol, showRS, showEZ) {
+        var st = this.style || Molecule.DRAW_STYLE, CIP_COLOR = st.cip, FONT_FAMILY = styleFont(st);
         var i, atom, bond, x, y, label;
         if (showRS === undefined) showRS = true;
         if (showEZ === undefined) showEZ = true;
@@ -1293,6 +1563,7 @@
      * Only renders when at least two atoms with the same mapNumber are highlighted.
      */
     Renderer.prototype._drawMapConnections = function(mol) {
+        var st = this.style || Molecule.DRAW_STYLE, SELECT_COLOR = st.selection;
         if (!mol || !mol.reactionArrow) return;
 
         // Group highlighted map-atoms by their mapNumber
@@ -1425,7 +1696,10 @@
     // =========================================================================
 
     var MOL_NAME_FONT_SIZE = 14;
-    var MOL_NAME_PAD = 20;
+    // Both the atom labels and the name use unscaled screen pixels.
+    function nameOffset(style) {
+        return 2 * styleSize(style, 'fontSize') + styleSize(style, 'titleFontSize') / 2;
+    }
 
     /**
      * Draw the molecule name centred below the structure bounding box.
@@ -1433,11 +1707,12 @@
      * for readability, then bold text in the configured colour.
      */
     Renderer.prototype._drawMolName = function(mol) {
+        var st = this.style || Molecule.DRAW_STYLE, MOL_NAME_FONT_SIZE = styleSize(st, 'titleFontSize');
         var bounds = mol.getBounds();
         // Centre x of the molecule in screen coords
         var cx = this._tx(bounds.x + bounds.w / 2);
         // Bottom of molecule + padding in screen coords
-        var bottomY = this._ty(bounds.y + bounds.h) + MOL_NAME_PAD * this.scale;
+        var bottomY = this._ty(bounds.y + bounds.h) + nameOffset(st);
         var nameText = mol.name;
 
         // Estimate text width for background pill
@@ -1465,10 +1740,11 @@
      * Returns { x, y, w, h } or null if name is not shown.
      */
     Renderer.prototype.getMolNameBounds = function() {
+        var st = this.style || Molecule.DRAW_STYLE, MOL_NAME_FONT_SIZE = styleSize(st, 'titleFontSize');
         if (!this.showMolName || !this.molecule || !this.molecule.name) return null;
         var bounds = this.molecule.getBounds();
         var cx = this._tx(bounds.x + bounds.w / 2);
-        var bottomY = this._ty(bounds.y + bounds.h) + MOL_NAME_PAD * this.scale;
+        var bottomY = this._ty(bounds.y + bounds.h) + nameOffset(st);
         var textW = this.molecule.name.length * MOL_NAME_FONT_SIZE * 0.55;
         var pillW = textW + 16;
         var pillH = MOL_NAME_FONT_SIZE + 8;
@@ -1479,12 +1755,14 @@
     // Preview elements (for drawing in progress)
     // =========================================================================
     Renderer.prototype.drawPreviewBond = function(x1, y1, x2, y2) {
+        var st = this.style || Molecule.DRAW_STYLE, SELECT_COLOR = st.selection;
         this._clear(this.previewLayer);
         this.previewLayer.appendChild(this._line(
             this._tx(x1), this._ty(y1), this._tx(x2), this._ty(y2), SELECT_COLOR, 1.5));
     };
 
     Renderer.prototype.drawPreviewAtom = function(x, y, symbol) {
+        var st = this.style || Molecule.DRAW_STYLE, FONT_SIZE = styleSize(st, 'fontSize'), SELECT_COLOR = st.selection;
         this._clear(this.previewLayer);
         var px = this._tx(x), py = this._ty(y);
         this.previewLayer.appendChild(this._circle(px, py, 12, SELECT_COLOR, 'none', 0.2));
@@ -1591,63 +1869,28 @@
         return { x: vx / this.scale - this.offsetX, y: vy / this.scale - this.offsetY };
     };
 
-    // v2.0.51: centerMolecule defers the "fit content into viewport" math
-    // to `CanvasView.fit`. The two pre-existing behavioural quirks are
-    // preserved:
-    //   1) Reactions auto-scale (so wide R + arrow + P fits the canvas);
-    //      single molecules keep their current scale.
-    //   2) Reaction auto-scale is clamped to [0.3, 1.6] — the same
-    //      caps as v2.0.50.
-    // The non-reaction branch sets offsetWorld directly (computed via
-    // CanvasView's screen-space fit, then converted to world space via
-    // `applyCanvasView`).
-    Renderer.prototype.centerMolecule = function() {
+    /** Centre at the current zoom, or fit up to maxScale on import and explicit Fit. */
+    Renderer.prototype.centerMolecule = function(maxScale) {
         if (!this.molecule || this.molecule.isEmpty()) return;
         var bounds = this.molecule.getBounds();
-        var hasCanvasView = (typeof CanvasView !== 'undefined' && CanvasView && CanvasView.fit);
-
-        // Branch 1: reaction auto-scale. Computed inline because the cap
-        // logic (min/max clamp) is BIME-specific and not part of
-        // CanvasView.fit's contract.
-        if (this.molecule.reactionArrow) {
-            var pad = BOND_LENGTH * 2;
-            var scaleX = (this.width  - pad) / (bounds.w > 0 ? bounds.w : 1);
-            var scaleY = (this.height - pad) / (bounds.h > 0 ? bounds.h : 1);
-            var fitScale = Math.min(scaleX, scaleY, 1.6); // cap at 1.6x to avoid giant rendering
-            fitScale = Math.max(fitScale, 0.3);            // floor so it stays readable
-            this.scale = fitScale;
+        var reaction = this.molecule.reactionArrow;
+        var titleSpace = 0;
+        if (maxScale > 0 || reaction) {
+            var pad = reaction ? BOND_LENGTH : Math.max(28, 2 * styleSize(this.style, 'fontSize'));
+            if (this.molecule.name) titleSpace = nameOffset(this.style);
+            var sx = (this.width - 2 * pad) / (bounds.w || 1);
+            var sy = (this.height - 2 * pad - titleSpace) / (bounds.h || 1);
+            this.scale = Math.max(maxScale > 0 ? 0.2 : 0.3, Math.min(sx, sy, maxScale || 1.6));
         }
-
-        // Branch 2: offsetWorld for the centred fit. CanvasView.fit
-        // returns offsetScreen; convert to offsetWorld via the v2.0.48
-        // adapter convention (offsetWorld = offsetScreen / scale). We
-        // skip CanvasView.fit's own scale calculation because the
-        // reaction-arrow branch above and the single-molecule case both
-        // want to preserve the renderer's current scale, not compute a
-        // fresh fit-scale.
-        //
-        // Equivalent inline math (proof of equivalence with the v2.0.50
-        // formula):
-        //   offsetScreen = (vw - bounds.w * scale) / 2 - bounds.x * scale
-        //   offsetWorld  = offsetScreen / scale
-        //                = (vw / scale - bounds.w) / 2 - bounds.x  ✓
-        if (hasCanvasView) {
-            var s = this.scale;
-            // Build a CanvasView triple at the renderer's current scale
-            // with offset = "centred fit at this scale" so we can read
-            // it back via applyCanvasView.
-            var offsetScreenX = (this.width  - bounds.w * s) / 2 - bounds.x * s;
-            var offsetScreenY = (this.height - bounds.h * s) / 2 - bounds.y * s;
-            this.applyCanvasView({
-                scale:   s,
-                offsetX: offsetScreenX,
-                offsetY: offsetScreenY
-            });
-        } else {
-            // Fallback path identical to the v2.0.50 arithmetic.
-            this.offsetX = (this.width  / this.scale - bounds.w) / 2 - bounds.x;
-            this.offsetY = (this.height / this.scale - bounds.h) / 2 - bounds.y;
-        }
+        var s = this.scale;
+        this.applyCanvasView({
+            scale: s,
+            offsetX: (this.width - bounds.w * s) / 2 - bounds.x * s,
+            offsetY: (this.height - titleSpace - bounds.h * s) / 2 - bounds.y * s
+        });
+        this._fittedView = maxScale > 0 || reaction ? {
+            scale: s, x: this.offsetX, y: this.offsetY, limit: maxScale
+        } : null;
     };
 
     // =========================================================================
@@ -1714,6 +1957,7 @@
     };
 
     Renderer.prototype._text = function(x, y, text, fill, fontSize, weight) {
+        var st = this.style || Molecule.DRAW_STYLE, FONT_FAMILY = styleFont(st), FONT_SIZE = styleSize(st, 'fontSize');
         var t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         t.setAttribute('x', x); t.setAttribute('y', y);
         t.setAttribute('fill', fill || 'currentColor');
@@ -1726,7 +1970,8 @@
     };
 
     Renderer.prototype._estimateTextWidth = function(text) {
-        return text.length * FONT_SIZE * 0.6;
+        var st = this.style || Molecule.DRAW_STYLE, FONT_SIZE = styleSize(st, 'fontSize');
+        return text.length * FONT_SIZE * 0.6 * detailScale(this);
     };
 
     Renderer.prototype.getSVGString = function() {

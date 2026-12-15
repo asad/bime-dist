@@ -1114,7 +1114,7 @@
       "id": "enz-019",
       "class": "enzymatic-deaminase",
       "name": "Adenosine deaminase (adenine -> hypoxanthine, base model)",
-      "smiles": "Nc1ncnc2ncnc12.O>>O=c1[nH]cnc2ncnc12.N",
+      "smiles": "Nc1ncnc2[nH]cnc12.O>>O=c1[nH]cnc2[nH]cnc12.N",
       "expected": { "status": "mapped", "minMapping": 9, "minBondChanges": 2, "hasFormed": true, "hasCleaved": true },
       "source": "Voet & Voet, Biochemistry, 4th ed., Ch. 28"
     },

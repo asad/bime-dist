@@ -11,7 +11,7 @@
     <meta property="og:url" content="https://asad.github.io/bime-dist/docs.html">
     <title>BIME — Documentation</title>
     <link rel="icon" href="favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="css/style.css?v=3.0.3">
+    <link rel="stylesheet" href="css/style.css?v=3.0.4">
 </head>
 <body>
 
@@ -64,7 +64,7 @@
     <!-- ============================================================ -->
     <section class="section" id="walkthrough">
         <h2 class="section-title mt-0">Demo Walkthrough</h2>
-        <p>A short animated walkthrough of the main user flow: draw and clean structures, edit properties, quick-load examples, search the built-in library, label reactions, export outputs, and draw reactions with &gt;&gt; on the same canvas.</p>
+        <p>A short animated walkthrough of the main user flow: draw and clean structures, edit properties, quick-load examples, search the built-in library, label reactions, export outputs, and switch into the reaction canvas.</p>
         <p style="text-align:center;margin:1rem 0">
             <img src="screenshots/bime-demo-walkthrough.gif"
                  alt="BIME Workbench demo walkthrough"
@@ -90,7 +90,7 @@
 var editor = new MolEditor('editor', '100%', '500px', { options: 'hydrogens' });
 editor.readGenericMolecularInput('c1ccccc1');
 &lt;/script&gt;</pre>
-        <p>Copy the <code>integrity</code> hash from <a href="dist/SRI.txt"><code>dist/SRI.txt</code></a>. The minified bundle is ~900&nbsp;KiB and ships with SHA-384 Subresource Integrity so the browser refuses tampered loads.</p>
+        <p>Copy the <code>integrity</code> hash from <a href="dist/SRI.txt"><code>dist/SRI.txt</code></a>. The minified bundle is ~765&nbsp;KB and ships with SHA-384 Subresource Integrity so the browser refuses tampered loads.</p>
 
         <details>
             <summary><strong>Option B &mdash; Individual modules (advanced)</strong></summary>
@@ -109,6 +109,7 @@ editor.readGenericMolecularInput('c1ccccc1');
 &lt;script src="https://asad.github.io/bime-dist/editor/SmartsParser.js"&gt;&lt;/script&gt;
 &lt;script src="https://asad.github.io/bime-dist/editor/SmartsMatch.js"&gt;&lt;/script&gt;
 &lt;script src="https://asad.github.io/bime-dist/editor/SmartsWriter.js"&gt;&lt;/script&gt;
+&lt;script src="https://asad.github.io/bime-dist/editor/Smirks.js"&gt;&lt;/script&gt;
 &lt;script src="https://asad.github.io/bime-dist/editor/ImageExport.js"&gt;&lt;/script&gt;
 &lt;script src="https://asad.github.io/bime-dist/editor/MolEditor.js"&gt;&lt;/script&gt;
 
@@ -496,6 +497,7 @@ node tools/audit-aromatic.js</pre>
   SmartsParser.js    SMARTS pattern parser
   SmartsMatch.js     SMARTS matcher
   SmartsWriter.js    SMARTS pattern writer
+  Smirks.js          Reaction SMARTS / SMIRKS: match and apply
   ImageExport.js     Publication SVG, hi-res PNG, clipboard
   MolEditor.js       Main editor class (UI, toolbar, events, API)
   SMSDGraph.js       Chemical graph backing for substructure / MCS
@@ -544,6 +546,6 @@ editor/sdg/         Native JavaScript structure-diagram generator
     <div class="footer-bottom">BIME &mdash; Apache License 2.0 &mdash; &copy; 2026 BioInception PVT LTD<br><span class="footer-credit"><a href="https://www.bioinceptionlabs.com" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">BioInception PVT LTD, Cambridge, UK</a></span></div>
 </footer>
 
-<script src="js/nav.js?v=3.0.3"></script>
+<script src="js/nav.js?v=3.0.4"></script>
 </body>
 </html>

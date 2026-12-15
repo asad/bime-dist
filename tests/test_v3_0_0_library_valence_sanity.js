@@ -20,8 +20,8 @@
  * This test makes the whole class un-regressable: it parses EVERY library entry
  * and fails on any chemically impossible atom — a degree-4 aromatic carbon or a
  * negative implicit-hydrogen count — or any parse error. It is deliberately
- * exhaustive (library-wide), not a per-molecule golden set, so a future bad
- * SMILES anywhere in the library is caught immediately.
+ * exhaustive (library-wide). A formula check also catches a saturated ring
+ * written as aromatic without triggering either valence check.
  *
  * Real engine, no DOM.
  */
@@ -52,6 +52,7 @@ console.log('Library valence sanity (v3.0.0)');
 // exceed the element's valence. Either signals a malformed SMILES.
 function impossibleAtoms(m) {
     var probs = [];
+    var perceived = Molecule.perceiveAromaticity(m);
     for (var i = 0; i < m.atoms.length; i++) {
         var a = m.atoms[i];
         var el = a.element || a.symbol;
@@ -60,6 +61,8 @@ function impossibleAtoms(m) {
         try { h = m.calcHydrogens(a.id); } catch (e) { h = null; }
         if (a.aromatic && el === 'C' && deg >= 4) {
             probs.push('degree-' + deg + ' aromatic C @atom' + a.id);
+        } else if (a.aromatic && !perceived[a.id]) {
+            probs.push('unsupported aromatic ' + el + ' @atom' + a.id);
         }
         if (typeof h === 'number' && h < 0) {
             probs.push('negative implicit H (' + el + '=' + h + ') @atom' + a.id);
@@ -95,6 +98,31 @@ test('every common-molecules entry parses to a chemically possible structure', f
     assert.strictEqual(failures.length, 0,
         failures.length + ' library molecule(s) parse to a chemically impossible structure:\n  ' +
         failures.slice(0, 60).join('\n  '));
+});
+
+test('Sildenafil retains the hydrogens on its saturated piperazine ring', function () {
+    var entry = COMMON_MOLECULES.find(function (e) { return e.name === 'Sildenafil'; });
+    var mol = SmilesParser.parse(entry.smiles);
+    // CID 135398744
+    assert.strictEqual(Molecule.formulaString(mol.elementCounts()), 'C22H30N6O4S');
+});
+
+test('library structures retain their ring systems, formulae and net charges', function () {
+    [
+        ['Telmisartan', 'C33H30N4O2', 0, 6],
+        ['Tiotropium', 'C19H22NO4S2', 1, 5],
+        ['Androstenedione', 'C19H26O2', 0, 4],
+        ['Methylfolate', 'C20H25N7O6', 0, 3],
+        ['Adenine (Kekule)', 'C5H5N5', 0, 2]
+    ].forEach(function (example) {
+        var name = example[0];
+        var entry = COMMON_MOLECULES.find(function (e) { return e.name === name; });
+        var m = SmilesParser.parse(entry.smiles);
+        var charge = m.atoms.reduce(function (sum, atom) { return sum + atom.charge; }, 0);
+        assert.strictEqual(Molecule.formulaString(m.elementCounts()), example[1], name);
+        assert.strictEqual(charge, example[2], name);
+        assert.strictEqual(m.bonds.length - m.atoms.length + 1, example[3], name);
+    });
 });
 
 module.exports = runner.summary;

@@ -323,6 +323,353 @@
         return candidate.penalty < incumbent.penalty - tolerance;
     };
 
+    // -----------------------------------------------------------------
+    // Drawing faults: the defects a reader sees in a finished drawing,
+    // counted one by one so two drawings of the same molecule can be
+    // compared class by class.
+    //
+    //   crossings     pairs of bonds that cross (sharing no atom)
+    //   atomOnBond    atom/bond pairs with the atom on the bond's line,
+    //                 closer than 0.2 of the median bond length
+    //   closePairs    atom pairs closer than 0.4 of the median bond length
+    //   unevenBonds   bonds outside 0.67-1.5 of the median bond length
+    //   atomInRing    acyclic atoms drawn inside a ring's polygon
+    //   labelOverlaps atom pairs whose labels (element, H count, charge,
+    //                 map number) overlap at the editor's default size
+    //
+    // Labels follow the editor's own placement rules (font sizes, H side,
+    // map-number direction), with the drawing scaled so the median bond is
+    // the standard 30 px. Everything is a pure function of coordinates and
+    // the graph: no randomness, no dependence on other loaded modules.
+    // -----------------------------------------------------------------
+
+    var FAULT_KEYS = ['crossings', 'atomOnBond', 'closePairs', 'unevenBonds',
+                      'atomInRing', 'labelOverlaps'];
+    var LABEL_FONT = 13, LABEL_PAD = 4, MAP_FONT = 12, H_FONT = 10, CHARGE_FONT = 9;
+
+    function textWidth(text) { return text.length * LABEL_FONT * 0.6; }
+
+    // Atoms on a cycle: atoms with a bond that is not a bridge.
+    function cyclicBondSet(ids, adj) {
+        var disc = {}, low = {}, time = 0, bridges = {};
+        for (var s = 0; s < ids.length; s++) {
+            var root = ids[s];
+            if (disc[root] !== undefined) continue;
+            // Iterative DFS: [node, parent, neighbour index]
+            var stack = [[root, null, 0]];
+            disc[root] = low[root] = time++;
+            while (stack.length) {
+                var fr = stack[stack.length - 1];
+                var u = fr[0], nb = adj[u];
+                if (fr[2] < nb.length) {
+                    var v = nb[fr[2]++];
+                    if (v === fr[1]) { fr[1] = undefined; continue; } // skip parent once
+                    if (disc[v] === undefined) {
+                        disc[v] = low[v] = time++;
+                        stack.push([v, u, 0]);
+                    } else if (disc[v] < low[u]) {
+                        low[u] = disc[v];
+                    }
+                } else {
+                    stack.pop();
+                    if (stack.length) {
+                        var p = stack[stack.length - 1][0];
+                        if (low[u] < low[p]) low[p] = low[u];
+                        if (low[u] > disc[p]) bridges[key(u, p)] = true;
+                    }
+                }
+            }
+        }
+        return bridges;
+    }
+
+    // One shortest cycle through each cyclic bond, deduplicated. These are
+    // the small rings a reader sees; their polygons are the ring faces.
+    function smallCycles(ids, adj, bridges) {
+        var cycles = [], seen = {}, done = {};
+        for (var i = 0; i < ids.length; i++) {
+            var u = ids[i];
+            for (var j = 0; j < adj[u].length; j++) {
+                var v = adj[u][j];
+                var k = key(u, v);
+                if (bridges[k] || done[k]) continue;
+                done[k] = true;
+                // BFS u -> v without the bond u-v, over cyclic bonds only.
+                var prev = {}; prev[u] = u;
+                var queue = [u], head = 0, found = false;
+                while (head < queue.length && !found) {
+                    var w = queue[head++];
+                    for (var t = 0; t < adj[w].length; t++) {
+                        var x = adj[w][t];
+                        if (w === u && x === v) continue;
+                        if (bridges[key(w, x)] || prev[x] !== undefined) continue;
+                        prev[x] = w;
+                        if (x === v) { found = true; break; }
+                        queue.push(x);
+                    }
+                }
+                if (!found) continue;
+                var cyc = [v];
+                while (cyc[cyc.length - 1] !== u) cyc.push(prev[cyc[cyc.length - 1]]);
+                var sorted = cyc.slice().sort(function (a, b) { return a - b; });
+                var ck = sorted.join(',');
+                if (seen[ck]) continue;
+                seen[ck] = true;
+                cycles.push(cyc);
+            }
+        }
+        return cycles;
+    }
+
+    function pointInPolygon(px, py, poly) {
+        var inside = false;
+        for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            var xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+            if (((yi > py) !== (yj > py)) &&
+                (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) inside = !inside;
+        }
+        return inside;
+    }
+
+    // Label boxes of one atom in px, drawing scaled by s about the origin.
+    function labelBoxes(mol, atom, nbrs, s, opts) {
+        var boxes = [];
+        var x = atom.x * s, y = atom.y * s;
+        var sym = (global.Molecule && global.Molecule.displaySymbol) ?
+            global.Molecule.displaySymbol(atom) : atom.symbol;
+        var show = atom.symbol !== 'C' || atom.charge !== 0 || atom.isotope > 0 || nbrs.length === 0;
+        var hDir = null;
+        if (show) {
+            var tw = textWidth(sym);
+            boxes.push([x - tw / 2 - LABEL_PAD, y - LABEL_FONT / 2 - 2, tw + 2 * LABEL_PAD, LABEL_FONT + 4]);
+            if (atom.charge) {
+                var cs = Math.abs(atom.charge) === 1 ? '+' : Math.abs(atom.charge) + '+';
+                var cw = cs.length * CHARGE_FONT * 0.6;
+                var cx = x + tw / 2 + 2;
+                boxes.push([cx - cw / 2, y - LABEL_FONT * 0.2 - CHARGE_FONT * 0.8, cw, CHARGE_FONT]);
+            }
+            var hc = (opts.hydrogens !== false && mol.calcHydrogens) ? mol.calcHydrogens(atom.id) : 0;
+            if (hc > 0) {
+                var hw = textWidth('H') + (hc > 1 ? textWidth('' + hc) * 0.6 : 0);
+                hDir = global.Molecule.hydrogenLabelSide(mol, atom);
+                var off = atom.charge !== 0 ? 10 : 2;
+                if (hDir === 'right') {
+                    boxes.push([x + tw / 2 + off - 1, y - LABEL_FONT / 2 - 2, hw + 2, LABEL_FONT + 4]);
+                } else if (hDir === 'left') {
+                    boxes.push([x - tw / 2 - off - hw - 1, y - LABEL_FONT / 2 - 2, hw + 2, LABEL_FONT + 4]);
+                } else if (hDir === 'up') {
+                    boxes.push([x - hw / 2, y - LABEL_FONT * 0.6 - H_FONT * 0.8, hw, H_FONT + 2]);
+                } else {
+                    boxes.push([x - hw / 2, y + LABEL_FONT * 1.2 - H_FONT * 0.8, hw, H_FONT + 2]);
+                }
+            }
+        }
+        if (opts.mapNumbers !== false && atom.mapNumber > 0) {
+            var mt = '' + atom.mapNumber;
+            var mw = mt.length * MAP_FONT * 0.65 + 6;
+            var mx = x, my = y + LABEL_FONT + 6;
+            var ang = global.Molecule.mapNumberAngle(mol, atom, show ? hDir : null);
+            if (ang !== Math.PI / 2) {
+                var down = LABEL_FONT + 6 - MAP_FONT * 0.2 + 2;
+                var side = (show ? textWidth(sym) / 2 + LABEL_PAD : 4) + mw / 2 + 2;
+                mx = x + Math.cos(ang) * side;
+                my = y + Math.sin(ang) * down + (LABEL_FONT + 6 - down);
+            }
+            boxes.push([mx - mw / 2, my - MAP_FONT * 0.7, mw, MAP_FONT + 4]);
+        }
+        return boxes;
+    }
+
+    function boxesOverlap(a, b) {
+        var w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
+        var h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+        return w > 1 && h > 1;
+    }
+
+    /**
+     * faults(mol, atomIds?, options?) -> { crossings, atomOnBond, closePairs,
+     *   unevenBonds, atomInRing, labelOverlaps, total, medianBond }
+     * options.mapNumbers / options.hydrogens (default true) say which labels
+     * the drawing shows.
+     */
+    LayoutQuality.faults = function (mol, atomIds, options) {
+        options = options || {};
+        var ids = atomIdsFor(mol, atomIds);
+        var out = { crossings: 0, atomOnBond: 0, closePairs: 0, unevenBonds: 0,
+                    atomInRing: 0, labelOverlaps: 0, total: 0, medianBond: 0 };
+        // options.involved: also list the atoms taking part in any fault.
+        var inv = options.involved ? {} : null;
+        function mark(x) { if (inv) inv[x.id] = true; }
+        if (inv) out.involved = inv;
+        if (!mol || ids.length === 0) return out;
+        var inSet = {}, atoms = [], adj = {};
+        for (var i = 0; i < ids.length; i++) {
+            var a = mol.getAtom(ids[i]);
+            if (!a) continue;
+            inSet[a.id] = true; atoms.push(a); adj[a.id] = [];
+        }
+        var bonds = [], lengths = [];
+        for (var bi = 0; bi < mol.bonds.length; bi++) {
+            var b = mol.bonds[bi];
+            if (!inSet[b.atom1] || !inSet[b.atom2] || b.atom1 === b.atom2) continue;
+            var p = mol.getAtom(b.atom1), q = mol.getAtom(b.atom2);
+            bonds.push([p, q]);
+            lengths.push(dist(p, q));
+            adj[b.atom1].push(b.atom2);
+            adj[b.atom2].push(b.atom1);
+        }
+        var sortedLen = lengths.slice().sort(function (u, v) { return u - v; });
+        var L = sortedLen.length ? sortedLen[sortedLen.length >> 1] : bondLengthDefault();
+        if (!(L > EPS)) L = bondLengthDefault();
+        out.medianBond = L;
+
+        // Uneven bonds.
+        for (var li = 0; li < lengths.length; li++) {
+            if (lengths[li] < 0.67 * L || lengths[li] > 1.5 * L) {
+                out.unevenBonds++; mark(bonds[li][0]); mark(bonds[li][1]);
+            }
+        }
+
+        // Close or stacked atom pairs (spatial grid, cell = 0.4 L).
+        var cell = 0.4 * L, grid = {};
+        for (var ai = 0; ai < atoms.length; ai++) {
+            var at = atoms[ai];
+            var gx = Math.floor(at.x / cell), gy = Math.floor(at.y / cell);
+            for (var ox = -1; ox <= 1; ox++) {
+                for (var oy = -1; oy <= 1; oy++) {
+                    var list = grid[(gx + ox) + ',' + (gy + oy)];
+                    if (!list) continue;
+                    for (var li2 = 0; li2 < list.length; li2++) {
+                        if (dist(at, list[li2]) < cell) { out.closePairs++; mark(at); mark(list[li2]); }
+                    }
+                }
+            }
+            var gk = gx + ',' + gy;
+            (grid[gk] || (grid[gk] = [])).push(at);
+        }
+
+        // Crossings and atoms on bonds.
+        var EPS_O = 1e-9 * L * L;
+        for (var i1 = 0; i1 < bonds.length; i1++) {
+            var A = bonds[i1][0], B = bonds[i1][1];
+            var minX = Math.min(A.x, B.x), maxX = Math.max(A.x, B.x);
+            var minY = Math.min(A.y, B.y), maxY = Math.max(A.y, B.y);
+            for (var i2 = i1 + 1; i2 < bonds.length; i2++) {
+                var C = bonds[i2][0], D = bonds[i2][1];
+                if (C === A || C === B || D === A || D === B) continue;
+                if (Math.max(C.x, D.x) < minX || Math.min(C.x, D.x) > maxX ||
+                    Math.max(C.y, D.y) < minY || Math.min(C.y, D.y) > maxY) continue;
+                var o1 = orient(A, B, C), o2 = orient(A, B, D);
+                var o3 = orient(C, D, A), o4 = orient(C, D, B);
+                if (Math.abs(o1) < EPS_O || Math.abs(o2) < EPS_O ||
+                    Math.abs(o3) < EPS_O || Math.abs(o4) < EPS_O) continue;
+                if ((o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0)) {
+                    out.crossings++; mark(A); mark(B); mark(C); mark(D);
+                }
+            }
+            var ex = B.x - A.x, ey = B.y - A.y, el = ex * ex + ey * ey;
+            if (el < EPS) continue;
+            var lim = 0.2 * L;
+            for (var ai2 = 0; ai2 < atoms.length; ai2++) {
+                var P = atoms[ai2];
+                if (P === A || P === B) continue;
+                if (P.x < minX - lim || P.x > maxX + lim || P.y < minY - lim || P.y > maxY + lim) continue;
+                var t = ((P.x - A.x) * ex + (P.y - A.y) * ey) / el;
+                if (t <= 0 || t >= 1) continue;
+                var px = A.x + t * ex - P.x, py = A.y + t * ey - P.y;
+                if (px * px + py * py < lim * lim) { out.atomOnBond++; mark(P); mark(A); mark(B); }
+            }
+        }
+
+        // Acyclic atoms inside a ring face.
+        var bridges = cyclicBondSet(ids.filter(function (id) { return inSet[id]; }), adj);
+        var cyclicAtom = {};
+        for (var ui in adj) {
+            for (var vi = 0; vi < adj[ui].length; vi++) {
+                if (!bridges[key(+ui, adj[ui][vi])]) { cyclicAtom[ui] = true; break; }
+            }
+        }
+        var cycles = smallCycles(atoms.map(function (x) { return x.id; }), adj, bridges);
+        if (options.involved) out.cycles = cycles;
+        if (cycles.length) {
+            var polys = cycles.map(function (c) {
+                var poly = c.map(function (id) { return mol.getAtom(id); });
+                var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+                for (var k = 0; k < poly.length; k++) {
+                    bx0 = Math.min(bx0, poly[k].x); bx1 = Math.max(bx1, poly[k].x);
+                    by0 = Math.min(by0, poly[k].y); by1 = Math.max(by1, poly[k].y);
+                }
+                return { poly: poly, box: [bx0, by0, bx1, by1] };
+            });
+            for (var ai3 = 0; ai3 < atoms.length; ai3++) {
+                var Q = atoms[ai3];
+                if (cyclicAtom[Q.id]) continue;
+                for (var pi = 0; pi < polys.length; pi++) {
+                    var bb = polys[pi].box;
+                    if (Q.x <= bb[0] || Q.x >= bb[2] || Q.y <= bb[1] || Q.y >= bb[3]) continue;
+                    if (pointInPolygon(Q.x, Q.y, polys[pi].poly)) { out.atomInRing++; mark(Q); break; }
+                }
+            }
+        }
+
+        // Overlapping labels, counted once per atom pair.
+        var s = bondLengthDefault() / L;
+        var labelled = [], labelAtom = [];
+        for (var ai4 = 0; ai4 < atoms.length; ai4++) {
+            var lb = labelBoxes(mol, atoms[ai4], adj[atoms[ai4].id], s, options);
+            if (lb.length) { labelled.push(lb); labelAtom.push(atoms[ai4]); }
+        }
+        for (var la = 0; la < labelled.length; la++) {
+            for (var lc = la + 1; lc < labelled.length; lc++) {
+                var hit = false;
+                for (var xa = 0; xa < labelled[la].length && !hit; xa++) {
+                    for (var xc = 0; xc < labelled[lc].length; xc++) {
+                        if (boxesOverlap(labelled[la][xa], labelled[lc][xc])) { hit = true; break; }
+                    }
+                }
+                if (hit) { out.labelOverlaps++; mark(labelAtom[la]); mark(labelAtom[lc]); }
+            }
+        }
+
+        for (var fk = 0; fk < FAULT_KEYS.length; fk++) out.total += out[FAULT_KEYS[fk]];
+        return out;
+    };
+    LayoutQuality.FAULT_KEYS = FAULT_KEYS;
+
+    /**
+     * acyclicBonds(mol, atomIds?) -> [[atom1, atom2], ...]: the bonds on no
+     * ring (bridges of the graph), in mol.bonds order.
+     */
+    LayoutQuality.acyclicBonds = function (mol, atomIds) {
+        var ids = atomIdsFor(mol, atomIds), inSet = {}, adj = {}, list = [];
+        for (var i = 0; i < ids.length; i++) { inSet[ids[i]] = true; adj[ids[i]] = []; }
+        for (var b = 0; b < mol.bonds.length; b++) {
+            var bd = mol.bonds[b];
+            if (!inSet[bd.atom1] || !inSet[bd.atom2] || bd.atom1 === bd.atom2) continue;
+            adj[bd.atom1].push(bd.atom2); adj[bd.atom2].push(bd.atom1);
+        }
+        var bridges = cyclicBondSet(ids, adj);
+        for (var c = 0; c < mol.bonds.length; c++) {
+            var bc = mol.bonds[c];
+            if (inSet[bc.atom1] && inSet[bc.atom2] && bridges[key(bc.atom1, bc.atom2)]) list.push([bc.atom1, bc.atom2]);
+        }
+        return list;
+    };
+
+    /** Atoms and bonds on a cycle of any size, excluding inter-ring linkers. */
+    LayoutQuality.ringMembership = function(mol) {
+        var bridges = {}, atoms = {}, bonds = {};
+        LayoutQuality.acyclicBonds(mol).forEach(function(pair) {
+            bridges[key(pair[0], pair[1])] = true;
+        });
+        mol.bonds.forEach(function(bond) {
+            if (bridges[key(bond.atom1, bond.atom2)]) return;
+            bonds[bond.id] = true;
+            atoms[bond.atom1] = atoms[bond.atom2] = true;
+        });
+        return { atoms: atoms, bonds: bonds };
+    };
+
     global.SDG = global.SDG || {};
     global.SDG.LayoutQuality = LayoutQuality;
     if (typeof module !== 'undefined' && module.exports) {

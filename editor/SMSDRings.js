@@ -301,7 +301,17 @@
      * @param {Object} g  Graph with .n and .neighbors[]
      * @return {{ sssr: Array<Array<number>>, rcb: Array<Array<number>> }}
      */
+    // Candidate rings are first taken up to 20 atoms, which covers nearly
+    // every molecule quickly. A macrocycle (an ansa bridge, a large lactone,
+    // a cyclic peptide) leaves the basis short of the cycle rank; then the
+    // search runs again with no size limit, so the basis is always complete.
     function runCyclePipeline(g) {
+        var result = runCyclePipelineUpTo(g, 20);
+        if (g && g.n > 20 && result.sssr.length < cycleRank(g)) result = runCyclePipelineUpTo(g, Infinity);
+        return result;
+    }
+
+    function runCyclePipelineUpTo(g, maxRing) {
         var result = { sssr: [], rcb: [] };
         if (!g || g.n === 0) return result;
 
@@ -338,13 +348,15 @@
                 p1Interior = {};
                 for (var pi = 1; pi < path1.length; pi++) p1Interior[path1[pi]] = 1;
                 disjoint = true;
-                for (var pj = 1; pj < path2.length - 1; pj++) {
+                // Up to and including eV: path1 may reach eU through eV, and
+                // that closed walk is no ring.
+                for (var pj = 1; pj < path2.length; pj++) {
                     if (path2[pj] in p1Interior) { disjoint = false; break; }
                 }
                 if (!disjoint) continue;
 
                 ringSize = path1.length + path2.length - 1;
-                if (ringSize < 3 || ringSize > 20) continue;
+                if (ringSize < 3 || ringSize > maxRing) continue;
 
                 // Build atom list for this candidate ring
                 atoms = [];
@@ -379,8 +391,9 @@
                 }
                 if (!valid) continue;
 
-                // Deduplicate by canonical edge set
-                maskKey = canonicalCycleKey(atoms);
+                // Deduplicate by edge set: the edge vector already names it,
+                // with no sort (long rings are found from many starts).
+                maskKey = Array.prototype.join.call(vec, ',');
                 if (maskKey in seenMasks) continue;
                 seenMasks[maskKey] = 1;
 

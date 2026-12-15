@@ -22,19 +22,34 @@
     // Public API
     // -----------------------------------------------------------------------
 
+    var MAX_MAPPINGS = 1000;
+
     /**
-     * Find all substructure matches of query in target.
+     * Find up to 1000 substructure matches of query in target.
      * @param {Molecule} target — the molecule to search in
      * @param {Molecule} query  — the query molecule (from SmartsParser)
      * @returns {Array} array of mappings [{queryAtomId: targetAtomId, ...}, ...]
      */
     function match(target, query) {
+        return findMappings(target, query, MAX_MAPPINGS);
+    }
+
+    /** Probe one extra match so an exact fit is not reported as truncated. */
+    function matchWithStatus(target, query, limit) {
+        var count = Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_MAPPINGS) : MAX_MAPPINGS;
+        var mappings = findMappings(target, query, count + 1);
+        var truncated = mappings.length > count;
+        if (truncated) mappings.pop();
+        return { mappings: mappings, truncated: truncated };
+    }
+
+    function findMappings(target, query, limit) {
         if (!target || !query) return [];
         if (query.atoms.length === 0) return [];
         if (target.atoms.length === 0) return [];
 
-        // Precompute target properties
         var ctx = buildContext(target, query);
+        ctx.maxMappings = limit;
 
         // Run matcher
         var allMappings = [];
@@ -118,11 +133,8 @@
             query: query,
             queryAtomIds: [],
             targetAtomIds: [],
-            targetRings: null,
-            targetRingMembership: {},  // atomId -> [ringSize, ...]
-            targetRingCount: {},       // atomId -> number of rings containing it
-            targetAromaticAtoms: {},   // atomId -> boolean
-            maxMappings: 1000          // safety limit
+            ringSizes: null,
+            targetAromaticBonds: {}
         };
 
         // Query atom IDs in order
@@ -135,20 +147,20 @@
             ctx.targetAtomIds.push(target.atoms[i].id);
         }
 
-        // Compute ring info for target
-        ctx.targetRings = target.findRings(8);
-        for (var ri = 0; ri < ctx.targetRings.length; ri++) {
-            var ring = ctx.targetRings[ri];
-            for (var ai = 0; ai < ring.atoms.length; ai++) {
-                var aid = ring.atoms[ai];
-                if (!ctx.targetRingMembership[aid]) ctx.targetRingMembership[aid] = [];
-                ctx.targetRingMembership[aid].push(ring.size);
-                ctx.targetRingCount[aid] = (ctx.targetRingCount[aid] || 0) + 1;
-            }
+        // A single bond joining two aromatic rings is not itself aromatic.
+        var aromaticRings = [];
+        ctx.targetAromaticAtoms = perceiveAromaticity(target, aromaticRings);
+        if (target.atoms.some(function(a) { return a.aromatic && !ctx.targetAromaticAtoms[a.id]; })) {
+            target.findRings(8).forEach(function(r) {
+                if (r.atoms.every(function(id) { return target.getAtom(id).aromatic; })) aromaticRings.push(r.atoms);
+            });
         }
-
-        // Perceive aromaticity on target
-        ctx.targetAromaticAtoms = perceiveAromaticity(target);
+        aromaticRings.forEach(function(ids) {
+            for (var i = 0; i < ids.length; i++) {
+                var bond = target.getBondBetween(ids[i], ids[(i + 1) % ids.length]);
+                ctx.targetAromaticBonds[bond.id] = true;
+            }
+        });
 
         return ctx;
     }
@@ -295,6 +307,45 @@
         return true;
     }
 
+    // Only numbered ring predicates need a basis. Counting all simple
+    // cycles would also count the outer perimeter of a fused pair.
+    function ringSizes(ctx, id) {
+        if (!ctx.ringSizes) {
+            var mol = ctx.target;
+            ctx.ringSizes = {};
+            function record(ids) {
+                ids.forEach(function(atomId) {
+                    if (!ctx.ringSizes[atomId]) ctx.ringSizes[atomId] = [];
+                    ctx.ringSizes[atomId].push(ids.length);
+                });
+            }
+            mol.getComponents().forEach(function(ids) {
+                var index = {}, degreeSum = 0, simple = true;
+                ids.forEach(function(aid, i) {
+                    index[aid] = i;
+                    var degree = mol.degree(aid);
+                    degreeSum += degree;
+                    if (degree !== 2) simple = false;
+                });
+                if (degreeSum < 2 * ids.length) return;
+                if (simple) return record(ids);
+                if (typeof SMSDRings === 'undefined' || ids.length > 256) {
+                    mol.findRings(20).forEach(function(r) {
+                        if (index[r.atoms[0]] !== undefined) record(r.atoms);
+                    });
+                    return;
+                }
+                var neighbours = ids.map(function(aid) {
+                    return mol.getNeighbors(aid).map(function(n) { return index[n]; });
+                });
+                SMSDRings.computeRings({ n: ids.length, neighbors: neighbours }).forEach(function(ring) {
+                    record(ring.map(function(i) { return ids[i]; }));
+                });
+            });
+        }
+        return ctx.ringSizes[id] || [];
+    }
+
     /**
      * Evaluate a single atom constraint against a target atom.
      */
@@ -320,18 +371,19 @@
                 break;
 
             case 'ring':
-                var inRing = !!(ctx.targetRingMembership[targetAtom.id] &&
-                    ctx.targetRingMembership[targetAtom.id].length > 0);
+                if (!ctx.ringAtoms && typeof SDG !== 'undefined' && SDG.LayoutQuality) {
+                    ctx.ringAtoms = SDG.LayoutQuality.ringMembership(ctx.target).atoms;
+                }
+                var inRing = ctx.ringAtoms ? !!ctx.ringAtoms[targetAtom.id] : ringSizes(ctx, targetAtom.id).length > 0;
                 result = (constraint.value === true) ? inRing : !inRing;
                 break;
 
             case 'ringCount':
-                var rc = ctx.targetRingCount[targetAtom.id] || 0;
-                result = (rc === constraint.value);
+                result = ringSizes(ctx, targetAtom.id).length === constraint.value;
                 break;
 
             case 'ringSize':
-                var rings = ctx.targetRingMembership[targetAtom.id] || [];
+                var rings = ringSizes(ctx, targetAtom.id);
                 result = false;
                 for (var ri = 0; ri < rings.length; ri++) {
                     if (rings[ri] === constraint.value) { result = true; break; }
@@ -449,22 +501,7 @@
     function bondMatchesQuery(targetBond, queryBond, ctx) {
         var queryType = queryBond.queryType || 'default';
 
-        // Check if target bond is aromatic
-        var isAromatic = false;
-        if (ctx) {
-            var atom1Aro = (ctx.targetAromaticAtoms && ctx.targetAromaticAtoms[targetBond.atom1]);
-            var atom2Aro = (ctx.targetAromaticAtoms && ctx.targetAromaticAtoms[targetBond.atom2]);
-            // Also check atom.aromatic flag (set by SMILES parser for lowercase atoms)
-            if (!atom1Aro) {
-                var a1 = ctx.target.getAtom(targetBond.atom1);
-                if (a1 && a1.aromatic) atom1Aro = true;
-            }
-            if (!atom2Aro) {
-                var a2 = ctx.target.getAtom(targetBond.atom2);
-                if (a2 && a2.aromatic) atom2Aro = true;
-            }
-            isAromatic = !!(atom1Aro && atom2Aro);
-        }
+        var isAromatic = !!(ctx && ctx.targetAromaticBonds[targetBond.id]);
 
         switch (queryType) {
             case 'any':
@@ -474,7 +511,7 @@
                 return targetBond.type === Molecule.BOND_SINGLE && !isAromatic;
 
             case 'double':
-                return targetBond.type === Molecule.BOND_DOUBLE;
+                return targetBond.type === Molecule.BOND_DOUBLE && !isAromatic;
 
             case 'triple':
                 return targetBond.type === Molecule.BOND_TRIPLE;
@@ -486,7 +523,7 @@
                 return !(targetBond.type === Molecule.BOND_SINGLE && !isAromatic);
 
             case 'not_double':
-                return targetBond.type !== Molecule.BOND_DOUBLE;
+                return targetBond.type !== Molecule.BOND_DOUBLE || isAromatic;
 
             case 'not_triple':
                 return targetBond.type !== Molecule.BOND_TRIPLE;
@@ -554,6 +591,7 @@
 
     global.SmartsMatch = {
         match: match,
+        matchWithStatus: matchWithStatus,
         hasMatch: hasMatch,
         highlightMatches: highlightMatches,
         matchSmarts: matchSmarts,

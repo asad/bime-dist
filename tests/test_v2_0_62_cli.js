@@ -28,6 +28,7 @@ var path = require('path');
 var fs = require('fs');
 var childProcess = require('child_process');
 var shim = require('./shim.js');
+shim.loadAll();
 
 var runner = shim.makeRunner('bime CLI (v2.0.62)');
 var test = runner.test;
@@ -163,6 +164,34 @@ test('E2 bime aam --format json produces a parseable AAM result', function() {
 
 var MAPPED_RXN = '[CH3:1][CH2:2][OH:3]>>[CH3:1][CH:2]=[O:3]';
 
+test('canonical ordering keeps roles separate and numbers newly mapped atoms consistently', function() {
+    assert.strictEqual(run(['clean', '--canonical', 'O.CC']).stdout.trim(), 'CC.O');
+    assert.strictEqual(run(['clean', 'O.CC>O.C>OC.O', '--canonical']).stdout.trim(), 'CC.O>C.O>O.OC');
+    function mapped(input) {
+        var r = run(['aam', input, '--canonical', '--format', 'json']);
+        assert.strictEqual(r.code, 0, r.stderr);
+        var report = JSON.parse(r.stdout);
+        assert.strictEqual(report.mappedCount, 4);
+        return report.mappedSmiles;
+    }
+    assert.strictEqual(mapped('CCO.O>>CC=O.O'), mapped('O.OCC>>O.O=CC'));
+});
+
+test('automatic and curated mapping reject conflicting input before drawing', function() {
+    ['[CH3:7][OH:7]>>[CH2:7]=[O:8]', '[CH3:7][OH:8]>>[CH2:8]=[O:7]',
+     '[CH3:7][OH:8]>>[CH2:7]=[O:7]', '[13CH4:1]>>[CH4:1]'].forEach(function(input) {
+        var kept = run(['aam', input, '--keep-mapping', '--format', 'svg']);
+        assert.notStrictEqual(kept.code, 0);
+        assert.match(kept.stderr, /Duplicate atom map|Incompatible atoms/);
+        assert.strictEqual(kept.stdout, '');
+        var report = JSON.parse(run(['aam', input, '--format', 'json']).stdout);
+        assert.strictEqual(report.status, 'no-mapping');
+        assert.strictEqual(report.mappedSmiles, null);
+        assert.ok(report.warnings.length);
+    });
+    assert.notStrictEqual(run(['aam', MAPPED_RXN, '--canonical', '--keep-mapping']).code, 0);
+});
+
 test('E3 bime aam --keep-mapping uses the input :n mapping (no re-solve)', function() {
     var r = run(['aam', MAPPED_RXN, '--format', 'json', '--keep-mapping']);
     assert.strictEqual(r.code, 0);
@@ -170,6 +199,18 @@ test('E3 bime aam --keep-mapping uses the input :n mapping (no re-solve)', funct
     assert.strictEqual(parsed.status, 'mapped');
     assert.strictEqual(parsed.mappedCount, 3, 'all three heavy atoms carry :n -> mapped');
     assert.strictEqual(Object.keys(parsed.mapping).length, 3);
+});
+
+test('E3b bime aam --format json gives the mapped reaction SMILES and each change by map number', function() {
+    var r = run(['aam', MAPPED_RXN, '--format', 'json', '--keep-mapping']);
+    assert.strictEqual(r.code, 0);
+    var parsed = JSON.parse(r.stdout);
+    var mapped = SmilesParser.parse(parsed.mappedSmiles);
+    assert.strictEqual(mapped.parseErrors.length, 0);
+    assert.strictEqual(mapped.atoms.filter(function(a) { return a.mapNumber > 0; }).length, 6);
+    var order = parsed.bondChanges.filter(function(c) { return c.type === 'orderChange'; });
+    assert.strictEqual(order.length, 1);
+    assert.deepStrictEqual(order[0].maps.slice().sort(), [2, 3], 'the C-O bond, by map number');
 });
 
 test('E4 bime aam --keep-mapping --format svg renders a figure from the existing mapping', function() {

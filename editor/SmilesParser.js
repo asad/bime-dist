@@ -241,7 +241,34 @@
      */
     var MAX_SMILES_LENGTH = 10000; // guard against denial-of-service from huge input
 
-    function parse(smiles, mol) {
+    // Main-group elements whose bracket atoms can be radicals. Metals are left
+    // out: a bare [Fe] is a metal atom, not a radical.
+    var RADICAL_ELEMENTS = { B: true, C: true, N: true, O: true, Si: true, P: true, S: true,
+                             Se: true, F: true, Cl: true, Br: true, I: true };
+
+    /**
+     * A bracket atom states its hydrogens, so any valence it leaves unfilled
+     * is unpaired electrons (OpenSMILES; standard readers agree): [N]=O
+     * is nitric oxide, [OH] the hydroxyl radical, [CH2] a carbene. One
+     * unpaired electron is a doublet (MDL RAD 2), two a triplet (RAD 3).
+     * Without this the radical was lost on the way to MOL or RXN, where an
+     * atom carries no hydrogen count and the reader fills the valence.
+     */
+    function markRadicals(mol, atoms) {
+        for (var i = 0; i < atoms.length; i++) {
+            var a = atoms[i];
+            if (a.hydrogens < 0 || a.radical || a.aromatic || !RADICAL_ELEMENTS[a.symbol]) continue;
+            var stated = a.hydrogens;
+            a.hydrogens = -1;
+            var full = mol.calcHydrogens(a.id);
+            a.hydrogens = stated;
+            var unpaired = full - stated;
+            if (unpaired === 1) a.radical = 2;
+            else if (unpaired === 2) a.radical = 3;
+        }
+    }
+
+    function parse(smiles, mol, options) {
         if (smiles == null) return null;
         mol = mol || new Molecule();
         mol.parseErrors   = mol.parseErrors   || [];
@@ -253,21 +280,42 @@
             return mol;
         }
 
-        // Reaction SMILES (>> forward, => retrosynthetic)
-        var isReaction = smiles.indexOf('>>') >= 0 || smiles.indexOf('=>') >= 0;
-        if (isReaction) {
-            parseReaction(smiles, mol);
-            return mol;
+        // CXSMILES extension block: "SMILES |...| name". Read after the
+        // structure, against the atoms in the order they were written.
+        var cxBlock = null;
+        var cxMatch = smiles.match(/^(\S+)[ \t]+\|([^|]*)\|(?:[ \t]+([\s\S]*))?$/);
+        if (cxMatch) {
+            cxBlock = cxMatch[2];
+            smiles = cxMatch[1] + (cxMatch[3] && cxMatch[3].trim() ? ' ' + cxMatch[3].trim() : '');
         }
+        var firstAtom = mol.atoms.length;
 
         // Extract molecule name: everything after the first whitespace following the SMILES
-        // e.g. "CCO ethanol" -> SMILES="CCO", name="ethanol"
+        // e.g. "CCO ethanol" -> SMILES="CCO", name="ethanol". Only the SMILES
+        // itself is looked at for reaction arrows: a name may hold a '>'.
+        // Spaces around an arrow ("CCO >> CC=O") are closed up first, so the
+        // products are not taken for a name.
         var nameFromInput = '';
         var smilesOnly = smiles;
-        var wsMatch = smiles.match(/^(\S+)([ \t]+)(.+)$/);
-        if (wsMatch) {
+        var wsMatch;
+        while ((wsMatch = smilesOnly.match(/^(\S+)[ \t]+(\S[\s\S]*)$/))) {
+            if (/>$/.test(wsMatch[1]) || /^=?>/.test(wsMatch[2])) {
+                smilesOnly = wsMatch[1] + wsMatch[2];
+                continue;
+            }
             smilesOnly = wsMatch[1];
-            nameFromInput = wsMatch[3].trim();
+            nameFromInput = wsMatch[2].trim();
+            break;
+        }
+
+        // Reaction SMILES (>> forward, => retrosynthetic, > agents >)
+        var isReaction = smilesOnly.indexOf('>>') >= 0 || smilesOnly.indexOf('=>') >= 0 ||
+            splitArrows(smilesOnly).length > 1;
+        if (isReaction) {
+            parseReaction(smilesOnly, mol);
+            if (nameFromInput) mol.name = nameFromInput;
+            if (cxBlock !== null) applyExtension(mol, cxBlock, firstAtom);
+            return mol;
         }
 
         // Multi-component (fragments separated by '.' at top level)
@@ -284,7 +332,7 @@
                 mol.parseWarnings = mol.parseWarnings.concat(result.warnings);
             }
             var fragAtoms = mol.atoms.slice(startAtomCount);
-            if (fragAtoms.length > 0) {
+            if (fragAtoms.length > 0 && !(options && options.skipLayout)) {
                 layoutFragment(mol, fragAtoms);
                 // FIX: shift fragment so it doesn't overlap with previous fragments
                 var bounds = getBounds(fragAtoms);
@@ -304,134 +352,201 @@
             mol.name = nameFromInput;
         }
 
+        markRadicals(mol, mol.atoms.slice(firstAtom));
+
+        if (cxBlock !== null) applyExtension(mol, cxBlock, firstAtom);
+
         return mol;
+    }
+
+    // -----------------------------------------------------------------------
+    // CXSMILES extension block. Read here: atom labels ($...$) for R-groups
+    // (_Rn, or Rn) and attachment points (_APn), and multi-centre bonds
+    // (m:s:a.b.c,...). Indices count written atoms from 0. Other fields are
+    // skipped and named in parseWarnings.
+    // -----------------------------------------------------------------------
+
+    function splitExtension(cx) {
+        var fields = [];
+        var pos = 0, len = cx.length;
+        while (pos < len) {
+            var ch = cx.charAt(pos);
+            if (ch === ',') { pos++; continue; }
+            if (ch === '$') {
+                var end = cx.indexOf('$', pos + 1);
+                if (end < 0) end = len;
+                fields.push({ kind: 'labels', text: cx.substring(pos + 1, end) });
+                pos = end + 1;
+                continue;
+            }
+            if (cx.substr(pos, 2) === 'm:') {
+                var mm = cx.substring(pos + 2).match(/^\d+:\d+(?:\.\d+)*(?:,\d+:\d+(?:\.\d+)*)*/);
+                if (mm) {
+                    fields.push({ kind: 'multicentre', text: mm[0] });
+                    pos += 2 + mm[0].length;
+                    continue;
+                }
+            }
+            if (ch === '(') {
+                var close = cx.indexOf(')', pos);
+                fields.push({ kind: 'other', text: 'coordinates' });
+                pos = close < 0 ? len : close + 1;
+                continue;
+            }
+            // Any other field runs to the next comma that starts a new field
+            // (a comma followed by a digit continues the same field).
+            var stop = pos;
+            while (stop < len && !(cx.charAt(stop) === ',' && !/[0-9]/.test(cx.charAt(stop + 1) || ''))) stop++;
+            var name = cx.substring(pos, stop).split(':')[0] || cx.substring(pos, stop);
+            fields.push({ kind: 'other', text: name });
+            pos = stop + 1;
+        }
+        return fields;
+    }
+
+    // Labels are separated by ';', except the ';' that ends an escape such
+    // as &#59;.
+    function splitLabels(text) {
+        var out = [], cur = '';
+        for (var k = 0; k < text.length; k++) {
+            var esc = text.substring(k).match(/^&#\d+;/);
+            if (esc) { cur += esc[0]; k += esc[0].length - 1; continue; }
+            if (text.charAt(k) === ';') { out.push(cur); cur = ''; } else cur += text.charAt(k);
+        }
+        out.push(cur);
+        return out;
+    }
+
+    function unescapeLabel(t) {
+        return t.replace(/&#(\d+);/g, function(m, code) { return String.fromCharCode(parseInt(code, 10)); });
+    }
+
+    // The endpoints of a position-variation bond all lie in one molecule,
+    // which is not the one holding its '*'.
+    function oneMolecule(mol, ends, star) {
+        var seen = {}, stack = [ends[0].id];
+        seen[ends[0].id] = true;
+        while (stack.length) {
+            var id = stack.pop();
+            mol.getNeighbors(id).forEach(function(nb) {
+                if (!seen[nb]) { seen[nb] = true; stack.push(nb); }
+            });
+        }
+        return !seen[star.id] && ends.every(function(a) { return seen[a.id]; });
+    }
+
+    function applyExtension(mol, cx, firstAtom) {
+        var atoms = mol.atoms.slice(firstAtom);
+        var fields = splitExtension(cx);
+        var apStars = [];
+        var i, f;
+        for (f = 0; f < fields.length; f++) {
+            var field = fields[f];
+            if (field.kind === 'labels') {
+                var labels = splitLabels(field.text);
+                for (i = 0; i < labels.length && i < atoms.length; i++) {
+                    var label = unescapeLabel(labels[i]);
+                    var at = atoms[i];
+                    if (!label || at.symbol !== '*') continue;
+                    var rg = label.match(/^_?R(\d+)$/);
+                    var ap = label.match(/^_AP([12])$/);
+                    if (rg && +rg[1] >= 1 && +rg[1] <= 32) {
+                        at.symbol = 'R#';
+                        at.rgroup = +rg[1];
+                    } else if (Molecule.QUERY_LABELS && Molecule.QUERY_LABELS[label]) {
+                        at.symbol = Molecule.QUERY_LABELS[label];
+                    } else if (!ap) {
+                        at.alias = label;
+                    } else {
+                        var nb = mol.getNeighbors(at.id);
+                        if (nb.length === 1) {
+                            var host = mol.getAtom(nb[0]);
+                            host.attachPoint = (host.attachPoint || 0) | (+ap[1]);
+                            apStars.push(at.id);
+                        } else {
+                            mol.parseWarnings.push('Attachment-point label ' + label + ' on an atom without exactly one neighbour was ignored');
+                        }
+                    }
+                }
+            } else if (field.kind === 'multicentre') {
+                var groups = field.text.split(',');
+                for (var g = 0; g < groups.length; g++) {
+                    var parts = groups[g].split(':');
+                    var star = atoms[+parts[0]];
+                    var ends = parts[1].split('.').map(function(v) { return atoms[+v]; });
+                    var bonds = star ? mol.getBondsOfAtom(star.id) : [];
+                    if (!star || star.symbol !== '*' || bonds.length !== 1 ||
+                        ends.some(function(a) { return !a; }) || ends.length < 2 ||
+                        !oneMolecule(mol, ends, star)) {
+                        mol.parseErrors.push('Multi-centre bond m:' + groups[g] + ' does not match the structure');
+                        continue;
+                    }
+                    bonds[0].endpoints = ends.map(function(a) { return a.id; });
+                    bonds[0].attach = 'ANY';
+                }
+            } else {
+                mol.parseWarnings.push('CXSMILES field not read: ' + field.text);
+            }
+        }
+        // The '*' stood for the attachment bond; its neighbour now carries
+        // the attachment point instead, which takes the same valence.
+        for (i = 0; i < apStars.length; i++) mol.removeAtom(apStars[i]);
+        if (mol.multicentreBonds && mol.multicentreBonds().length) {
+            mol.placeMulticentreSubstituents();
+        }
     }
 
     // -----------------------------------------------------------------------
     // Reaction SMILES  (supports >> forward and => retrosynthetic arrows)
     // -----------------------------------------------------------------------
 
+    // Split a reaction SMILES at its '>' signs (never inside a bracket atom),
+    // keeping empty fields: 'A>>B' gives ['A', '', 'B'].
+    function splitArrows(smiles) {
+        var parts = [], depth = 0, start = 0;
+        for (var i = 0; i < smiles.length; i++) {
+            var c = smiles[i];
+            if (c === '[') depth++;
+            else if (c === ']') depth--;
+            else if (c === '>' && depth === 0) { parts.push(smiles.substring(start, i)); start = i + 1; }
+        }
+        parts.push(smiles.substring(start));
+        return parts;
+    }
+
+    // A reaction: 'reactants>>products', 'reactants>agents>products', or the
+    // retrosynthetic 'target=>precursors'. Each molecule is read and drawn on
+    // its own, then the scheme is laid out: reactants, the arrow with the
+    // agents above it, products.
     function parseReaction(smiles, mol) {
-        // Detect arrow type: '=>' (retrosynthetic) or '>>' (forward)
-        var arrowType = 'forward';
-        var idx = smiles.indexOf('>>');
-        if (idx < 0) {
-            idx = smiles.indexOf('=>');
-            if (idx >= 0) arrowType = 'retro';
-        }
-        if (idx < 0) return; // safety
-
-        var reactantStr = smiles.substring(0, idx);
-        var productStr  = smiles.substring(idx + 2);
-
-        // Split each side by '.' to get individual fragments
-        var reactantFrags = splitTopLevel(reactantStr, '.');
-        var productFrags  = splitTopLevel(productStr, '.');
-
-        // ---- Parse and layout each reactant fragment independently ----
-        var FRAG_GAP    = BOND_LENGTH * 1.5;   // space between fragments on the same side
-        var ARROW_PAD   = BOND_LENGTH * 1.2;    // padding before/after the arrow
-        var ARROW_LEN   = BOND_LENGTH * 3;      // arrow shaft length
-        var PLUS_WIDTH  = BOND_LENGTH * 0.6;    // width reserved for "+" glyph
-
-        var reactantMols = [];
-        var reactantBoundsList = [];
-        for (var ri = 0; ri < reactantFrags.length; ri++) {
-            var rMol = new Molecule();
-            parse(reactantFrags[ri], rMol);
-            if (rMol.parseErrors)   mol.parseErrors   = mol.parseErrors.concat(rMol.parseErrors);
-            if (rMol.parseWarnings) mol.parseWarnings = mol.parseWarnings.concat(rMol.parseWarnings);
-            reactantMols.push(rMol);
-            reactantBoundsList.push(rMol.getBounds());
-        }
-
-        var productMols = [];
-        var productBoundsList = [];
-        for (var pi = 0; pi < productFrags.length; pi++) {
-            var pMol = new Molecule();
-            parse(productFrags[pi], pMol);
-            if (pMol.parseErrors)   mol.parseErrors   = mol.parseErrors.concat(pMol.parseErrors);
-            if (pMol.parseWarnings) mol.parseWarnings = mol.parseWarnings.concat(pMol.parseWarnings);
-            productMols.push(pMol);
-            productBoundsList.push(pMol.getBounds());
-        }
-
-        // ---- Compute global vertical centre (max extent of all fragments) ----
-        var globalMinY =  Infinity, globalMaxY = -Infinity;
-        var allBounds = reactantBoundsList.concat(productBoundsList);
-        for (var bi = 0; bi < allBounds.length; bi++) {
-            var b = allBounds[bi];
-            if (b.y < globalMinY) globalMinY = b.y;
-            if (b.y + b.h > globalMaxY) globalMaxY = b.y + b.h;
-        }
-        // v1.4.1 (bug-fix #11): guard the all-empty `>>` reaction case so we
-        // don't propagate Infinity / NaN into reactionArrow coordinates.
-        if (allBounds.length === 0) { globalMinY = 0; globalMaxY = 0; }
-        var globalCentreY = (globalMinY + globalMaxY) / 2;
-
-        // ---- Place reactant fragments left-to-right, vertically centred ----
-        var cursorX = 0;
-        var reactantPlusPositions = []; // x positions for "+" signs
-
-        for (var ri = 0; ri < reactantMols.length; ri++) {
-            var rBounds = reactantBoundsList[ri];
-            var rMol    = reactantMols[ri];
-            var fragCentreY = rBounds.y + rBounds.h / 2;
-            var shiftX = cursorX - rBounds.x;
-            var shiftY = globalCentreY - fragCentreY;
-
-            copyFragmentInto(mol, rMol, shiftX, shiftY);
-
-            cursorX = cursorX + rBounds.w + FRAG_GAP;
-
-            // Record "+" position between fragments (not after the last one)
-            if (ri < reactantMols.length - 1) {
-                reactantPlusPositions.push({
-                    x: cursorX - FRAG_GAP / 2,
-                    y: globalCentreY
-                });
-                cursorX += PLUS_WIDTH; // extra room for the + glyph
+        var arrowType = 'forward', fields;
+        var retro = smiles.indexOf('=>');
+        if (smiles.indexOf('>>') < 0 && retro >= 0) {
+            arrowType = 'retro';
+            fields = [smiles.substring(0, retro), '', smiles.substring(retro + 2)];
+        } else {
+            fields = splitArrows(smiles);
+            if (fields.length !== 3) {
+                mol.parseErrors.push('A reaction SMILES is reactants>>products or reactants>agents>products');
+                return;
             }
         }
-
-        // ---- Reaction arrow ----
-        var arrowX1 = cursorX + ARROW_PAD;
-        var arrowX2 = arrowX1 + ARROW_LEN;
-        var arrowY  = globalCentreY;
-
-        mol.reactionArrow = {
-            x1: arrowX1, y1: arrowY,
-            x2: arrowX2, y2: arrowY,
-            type: arrowType,       // 'forward' | 'retro'
-            conditions: ''         // optional text above arrow (set by caller)
-        };
-
-        // ---- Place product fragments ----
-        cursorX = arrowX2 + ARROW_PAD;
-        var productPlusPositions = [];
-
-        for (var pi = 0; pi < productMols.length; pi++) {
-            var pBounds = productBoundsList[pi];
-            var pMol    = productMols[pi];
-            var fragCentreY = pBounds.y + pBounds.h / 2;
-            var shiftX = cursorX - pBounds.x;
-            var shiftY = globalCentreY - fragCentreY;
-
-            copyFragmentInto(mol, pMol, shiftX, shiftY);
-
-            cursorX = cursorX + pBounds.w + FRAG_GAP;
-
-            if (pi < productMols.length - 1) {
-                productPlusPositions.push({
-                    x: cursorX - FRAG_GAP / 2,
-                    y: globalCentreY
-                });
-                cursorX += PLUS_WIDTH;
-            }
+        function readSide(str) {
+            return splitTopLevel(str, '.').map(function(frag) {
+                var fragMol = new Molecule();
+                parse(frag, fragMol);
+                if (fragMol.parseErrors)   mol.parseErrors   = mol.parseErrors.concat(fragMol.parseErrors);
+                if (fragMol.parseWarnings) mol.parseWarnings = mol.parseWarnings.concat(fragMol.parseWarnings);
+                var first = mol.atoms.length;
+                copyFragmentInto(mol, fragMol, 0, 0);
+                return mol.atoms.slice(first).map(function(a) { return a.id; });
+            }).filter(function(ids) { return ids.length > 0; });
         }
-
-        // Store plus-sign positions on mol for the renderer
-        mol.reactionPlusSigns = reactantPlusPositions.concat(productPlusPositions);
+        mol.packReaction({
+            reactants: readSide(fields[0]),
+            agents: readSide(fields[1]),
+            products: readSide(fields[2])
+        }, { type: arrowType });
     }
 
     /**
@@ -449,12 +564,13 @@
             newAtom.hydrogens = a.hydrogens;
             newAtom.aromatic  = a.aromatic;
             newAtom.chirality = a.chirality;
+            newAtom.radical   = a.radical || 0;
             idMap[a.id] = newAtom.id;
         }
         for (var i = 0; i < srcMol.bonds.length; i++) {
             var b = srcMol.bonds[i];
             var bond = destMol.addBond(idMap[b.atom1], idMap[b.atom2], b.type);
-            if (bond) bond.stereo = b.stereo;
+            if (bond) { bond.stereo = b.stereo; bond.stereoKind = b.stereoKind || ''; }
         }
     }
 
@@ -484,6 +600,7 @@
     // -----------------------------------------------------------------------
 
     function parseFragment(smiles, mol) {
+        var firstBond = mol.bonds.length;
         var pos = 0;
         var len = smiles.length;
         var stack        = [];   // branch stack of atom IDs
@@ -499,6 +616,7 @@
         var chiralSeq    = {};   // chiral atomId -> [neighbourId | 'H' | {pendingRing}]
         var pendingBond  = null; // null means "default" (single, or aromatic between aromatic atoms)
         var pendingStereo = null; // '/' or '\\'
+        var aromaticBonds = [];   // [atomId, atomId] joined by an explicit ':'
         var errors   = [];
         var warnings = [];
         var atomIndex = 0; // running count for position reporting
@@ -576,9 +694,19 @@
                     // Close ring
                     var opening = ringOpenings[ringNum];
                     var bondType = pendingBond || opening.bondType || BOND_SINGLE;
+                    if (bondType === BOND_AROMATIC) {
+                        aromaticBonds.push([opening.atomId, currentAtom]);
+                        bondType = BOND_SINGLE;
+                    }
                     var bond = mol.addBond(opening.atomId, currentAtom, bondType);
-                    if (bond && pendingStereo) {
-                        bond.stereo = pendingStereo === '/' ? 1 : 6;
+                    // A / or \ at a ring digit runs from the atom it is written on
+                    // to its partner (OpenSMILES; standard readers agree). The
+                    // bond is stored opening -> closing, so a closing mark is
+                    // reversed; an opening mark is kept as written.
+                    var ringMark = pendingStereo ? (pendingStereo === '/' ? '\\' : '/') : opening.stereo;
+                    if (bond && ringMark) {
+                        bond.stereo = ringMark === '/' ? 1 : 6;
+                        bond.stereoKind = 'directional';
                     }
                     // Record the ring-closure neighbour in SMILES-token order
                     // for both endpoints if chiral. The closing atom appends
@@ -602,6 +730,7 @@
                     ringOpenings[ringNum] = {
                         atomId: currentAtom,
                         bondType: pendingBond,
+                        stereo: pendingStereo,
                         pos: ringStart
                     };
                     // Park a placeholder at the digit position; it is resolved
@@ -637,10 +766,12 @@
                 atom.chirality = parsed.chirality;
 
                 if (currentAtom !== null) {
+                    if (pendingBond === BOND_AROMATIC) aromaticBonds.push([currentAtom, atom.id]);
                     var bt = resolveBondType(mol, currentAtom, atom.id, pendingBond);
                     var bond = mol.addBond(currentAtom, atom.id, bt);
                     if (bond && pendingStereo) {
                         bond.stereo = pendingStereo === '/' ? 1 : 6;
+                        bond.stereoKind = 'directional';
                     }
                     // This atom is a SMILES-token-order neighbour of currentAtom.
                     if (chiralSeq[currentAtom]) chiralSeq[currentAtom].push(atom.id);
@@ -687,10 +818,12 @@
                 if (abbr) {
                     var hooks = ABBREVIATIONS[abbr](mol);
                     if (currentAtom !== null) {
+                        if (pendingBond === BOND_AROMATIC) aromaticBonds.push([currentAtom, hooks.attach]);
                         var btA = resolveBondType(mol, currentAtom, hooks.attach, pendingBond);
                         var bondA = mol.addBond(currentAtom, hooks.attach, btA);
                         if (bondA && pendingStereo) {
                             bondA.stereo = pendingStereo === '/' ? 1 : 6;
+                            bondA.stereoKind = 'directional';
                         }
                         if (chiralSeq[currentAtom]) chiralSeq[currentAtom].push(hooks.attach);
                     }
@@ -704,11 +837,16 @@
             }
 
             // -- Organic atom (uppercase start) or aromatic (lowercase) --
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            //    '*' (any atom) is part of the unbracketed set too.
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c === '*') {
                 var atomStart = pos;
                 var sym = null;
                 var aromatic = false;
 
+                if (c === '*') {
+                    sym = '*';
+                    next();
+                } else
                 // Try aromatic organic subset first (lowercase single char)
                 if (c >= 'a' && c <= 'z') {
                     if (AROMATIC_ORGANIC[c]) {
@@ -740,10 +878,12 @@
                 atom.aromatic = aromatic;
 
                 if (currentAtom !== null) {
+                    if (pendingBond === BOND_AROMATIC) aromaticBonds.push([currentAtom, atom.id]);
                     var bt = resolveBondType(mol, currentAtom, atom.id, pendingBond);
                     var bond = mol.addBond(currentAtom, atom.id, bt);
                     if (bond && pendingStereo) {
                         bond.stereo = pendingStereo === '/' ? 1 : 6;
+                        bond.stereoKind = 'directional';
                     }
                     // This atom is a SMILES-token-order neighbour of currentAtom.
                     if (chiralSeq[currentAtom]) chiralSeq[currentAtom].push(atom.id);
@@ -769,6 +909,24 @@
             errors.push('Unexpected character "' + c + '" at position ' + pos);
             next();
         }
+
+        // ---- Explicit aromatic bonds ----
+        // A ':' bond says both its atoms are aromatic, whatever case they are
+        // written in: mapped reactions write benzene as [cH:1]1... or as
+        // [CH:1]1:[CH:2]:...:1. Read the second form as the first, so the ring
+        // is drawn, counted and written as aromatic and not as a saturated
+        // ring of CH radicals. Only a ':' bond on a cycle of aromatic bonds
+        // (':' or between lower-case atoms) counts: in C1CC:CC1 the ring is
+        // not aromatic and the bond stays single.
+        if (aromaticBonds.length) markExplicitAromatic(mol, aromaticBonds, firstBond);
+
+        // ---- / and \ marks that describe no E/Z double bond ----
+        // A double bond in a ring of fewer than 8 atoms can only be cis, and
+        // one in an aromatic ring is not a localised double bond: a mark next
+        // to it says nothing, and written back as /nc\ it would not read the
+        // same. A mark is kept while it sits next to any double bond that can
+        // be E or Z (a conjugated chain shares marks).
+        dropIdleDirectionalMarks(mol, firstBond);
 
         // ---- Normalise chirality tokens to the adjacency frame ----
         // The raw @/@@ token is defined against the SMILES-token neighbour
@@ -1038,6 +1196,126 @@
     // -----------------------------------------------------------------------
     // Bond type resolution (handles aromatic default)
     // -----------------------------------------------------------------------
+
+    // Elements that have an aromatic SMILES form.
+    var AROMATIC_ELEMENT = { B: true, C: true, N: true, O: true, P: true, S: true,
+                             As: true, Se: true, Te: true };
+
+    // Mark the atoms of each ':' bond aromatic when the bond lies on a cycle
+    // of aromatic bonds. Aromatic bonds are the ':' bonds and the bonds
+    // between two atoms already aromatic; a bond lies on a cycle of them when
+    // it is not a bridge of that graph. One linear pass (iterative Tarjan)
+    // over the bonds of this fragment, from firstBond on.
+    function markExplicitAromatic(mol, pairs, firstBond) {
+        var colon = {};
+        pairs.forEach(function(p) { colon[p[0] + ',' + p[1]] = colon[p[1] + ',' + p[0]] = true; });
+        var adj = {};
+        for (var bi = firstBond || 0; bi < mol.bonds.length; bi++) {
+            var b = mol.bonds[bi];
+            var a1 = mol.getAtom(b.atom1), a2 = mol.getAtom(b.atom2);
+            if (!a1 || !a2 || !AROMATIC_ELEMENT[a1.symbol] || !AROMATIC_ELEMENT[a2.symbol]) continue;
+            if (!colon[b.atom1 + ',' + b.atom2] && !(a1.aromatic && a2.aromatic)) continue;
+            (adj[b.atom1] = adj[b.atom1] || []).push(b.atom2);
+            (adj[b.atom2] = adj[b.atom2] || []).push(b.atom1);
+        }
+        var disc = {}, low = {}, time = 0, bridge = {};
+        Object.keys(adj).forEach(function(root) {
+            root = +root;
+            if (disc[root] !== undefined) return;
+            disc[root] = low[root] = time++;
+            var stack = [[root, -1, 0]];
+            while (stack.length) {
+                var top = stack[stack.length - 1];
+                var u = top[0], nb = adj[u];
+                if (top[2] < nb.length) {
+                    var v = nb[top[2]++];
+                    if (v === top[1]) continue;
+                    if (disc[v] === undefined) {
+                        disc[v] = low[v] = time++;
+                        stack.push([v, u, 0]);
+                    } else if (disc[v] < low[u]) {
+                        low[u] = disc[v];
+                    }
+                } else {
+                    stack.pop();
+                    if (stack.length) {
+                        var w = stack[stack.length - 1][0];
+                        if (low[u] < low[w]) low[w] = low[u];
+                        if (low[u] > disc[w]) bridge[u + ',' + w] = bridge[w + ',' + u] = true;
+                    }
+                }
+            }
+        });
+        pairs.forEach(function(p) {
+            var a = mol.getAtom(p[0]), b = mol.getAtom(p[1]);
+            if (!a || !b || !AROMATIC_ELEMENT[a.symbol] || !AROMATIC_ELEMENT[b.symbol]) return;
+            if (bridge[p[0] + ',' + p[1]]) return;
+            a.aromatic = true;
+            b.aromatic = true;
+        });
+    }
+
+    function dropIdleDirectionalMarks(mol, firstBond) {
+        var cache = {};
+        function otherDouble(atomId, bond) {
+            var bonds = mol.getBondsOfAtom(atomId);
+            for (var i = 0; i < bonds.length; i++) {
+                if (bonds[i] !== bond && bonds[i].type === Molecule.BOND_DOUBLE) return bonds[i];
+            }
+            return null;
+        }
+        // The far end of a run of cumulated double bonds, and how many.
+        function runEnd(atomId, bond, seen) {
+            var n = 0, next;
+            while ((next = otherDouble(atomId, bond)) && !seen[next.id]) {
+                seen[next.id] = true;
+                n++;
+                atomId = next.otherAtom(atomId);
+                bond = next;
+            }
+            return { atom: atomId, bond: bond, n: n };
+        }
+        function hasMark(atomId, except) {
+            var bonds = mol.getBondsOfAtom(atomId);
+            for (var i = 0; i < bonds.length; i++) {
+                if (bonds[i] !== except && bonds[i].stereoKind === 'directional' &&
+                    (bonds[i].stereo === 1 || bonds[i].stereo === 6)) return true;
+            }
+            return false;
+        }
+        // E/Z needs an odd run of double bonds (an allene has none), out of
+        // small and aromatic rings, with a substituent and a mark on each
+        // end atom (a lone mark says nothing).
+        function canBeEZ(db) {
+            if (cache[db.id] === undefined) {
+                var a1 = mol.getAtom(db.atom1), a2 = mol.getAtom(db.atom2);
+                var seen = {};
+                seen[db.id] = true;
+                var e1 = runEnd(db.atom1, db, seen), e2 = runEnd(db.atom2, db, seen);
+                var ok = !(a1 && a2 && a1.aromatic && a2.aromatic) &&
+                    (e1.n + e2.n) % 2 === 0 &&
+                    mol.getBondsOfAtom(e1.atom).length > 1 && mol.getBondsOfAtom(e2.atom).length > 1 &&
+                    hasMark(e1.atom, e1.bond) && hasMark(e2.atom, e2.bond) &&
+                    !Molecule.inRingSmallerThan(mol, db, 8);
+                cache[db.id] = ok;
+            }
+            return cache[db.id];
+        }
+        // Decide every mark from the marks as read, then drop.
+        var idle = [];
+        for (var i = firstBond; i < mol.bonds.length; i++) {
+            var b = mol.bonds[i];
+            if (b.stereoKind !== 'directional') continue;
+            var keep = false;
+            [b.atom1, b.atom2].forEach(function(end) {
+                mol.getBondsOfAtom(end).forEach(function(nb) {
+                    if (nb !== b && nb.type === Molecule.BOND_DOUBLE && canBeEZ(nb)) keep = true;
+                });
+            });
+            if (!keep) idle.push(b);
+        }
+        idle.forEach(function(b) { b.stereo = Molecule.STEREO_NONE || 0; b.stereoKind = ''; });
+    }
 
     function resolveBondType(mol, fromId, toId, pendingBond) {
         if (pendingBond !== null) {

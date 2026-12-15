@@ -13,11 +13,11 @@
     <link rel="icon" href="favicon.svg" type="image/svg+xml">
     <!-- v1.8.21 perf: preload the bundle so it starts downloading before
          the parser reaches the <script> tag at the bottom of <body>. -->
-    <link rel="preload" as="script" href="dist/bime.min.js?v=3.0.3"
-          integrity="sha384-j7R0Kt4Mvv4fDatJ3fp7rxkf/Ms08OvCLHnyxIA5SWxKcbXxbSrsqr1XpmLR8zM+"
+    <link rel="preload" as="script" href="dist/bime.min.js?v=3.0.4"
+          integrity="sha384-Vk5OYQf0QBMtkkWpUEftrI0oWPRER5r1sfkjR4aoquv14NdNigXQBimQfvHvDS+l"
           crossorigin="anonymous">
-    <link rel="stylesheet" href="css/style.css?v=3.0.3">
-    <link rel="stylesheet" href="css/workbench.css?v=3.0.3">
+    <link rel="stylesheet" href="css/style.css?v=3.0.4">
+    <link rel="stylesheet" href="css/workbench.css?v=3.0.4">
 </head>
 <body>
 
@@ -29,7 +29,8 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 4L13 6.5V11.5L8 14L3 11.5V6.5Z"/><circle cx="8" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="13" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="13" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="6.5" r="1" fill="currentColor" stroke="none"/><line x1="13" y1="11.5" x2="16" y2="14"/><circle cx="16" cy="14" r="1" fill="currentColor" stroke="none"/><path d="M17.5 12.5L21.5 8.5L22.5 9.5L18.5 13.5Z" fill="currentColor" stroke="currentColor" stroke-width="1.5"/><line x1="17.5" y1="13.5" x2="16.5" y2="15.5" stroke-width="1.5"/><line x1="16.5" y1="15.5" x2="18.5" y2="13.5" stroke-width="1.5"/></svg>
             BIME
         </a>
-        <div style="display:flex;align-items:center;gap:0.5rem">
+        <div class="wb-nav-tools">
+            <button class="wb-btn wb-inspect-toggle" type="button" data-wb-action="toggle-inspector" aria-expanded="false" aria-controls="wb-inspector-panel">Inspect</button>
             <button class="palette-toggle" type="button" aria-pressed="false" aria-label="Enable colour-blind-safe palette"></button>
             <button class="theme-toggle" type="button" aria-label="Toggle dark mode"></button>
             <button class="nav-hamburger" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
@@ -237,11 +238,12 @@
                         <button id="wb-tab-warnings" class="wb-tab" type="button" role="tab" aria-selected="false" aria-controls="wb-panel-warnings" data-wb-action="output-tab" data-tab="warnings">Warnings</button>
                     </div>
                     <div class="wb-output-actions" style="margin-top:0">
-                        <button class="wb-btn" type="button" data-wb-action="export" data-format="smiles">SMILES</button>
-                        <button class="wb-btn" type="button" data-wb-action="export" data-format="mol">MOL</button>
-                        <button class="wb-btn" type="button" data-wb-action="export" data-format="mol3">V3000</button>
-                        <button class="wb-btn" type="button" data-wb-action="export" data-format="sdf">SDF</button>
-                        <button class="wb-btn" type="button" data-wb-action="export" data-format="rxn">RXN</button>
+                        <select id="wb-output-format" class="wb-select" aria-label="Structure file format" hidden>
+                            <option value="mol">MOL V2000</option>
+                            <option value="mol3">MOL V3000</option>
+                            <option value="sdf">SDF</option>
+                            <option value="rxn">RXN</option>
+                        </select>
                         <button class="wb-btn" type="button" data-wb-action="copy-output" aria-label="Copy output to clipboard">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Copy
                         </button>
@@ -794,17 +796,17 @@
     </div>
 </div>
 
-<script src="js/nav.js?v=3.0.3"></script>
+<script src="js/nav.js?v=3.0.4"></script>
 <!-- v1.8.5: Single bundled file replaces the individual editor/*.js script
      tags with one cacheable request and a smaller minified payload.
      Bundle SHA-384 integrity is verified by the browser; tampered bundles
      are refused. Behaviour is byte-equivalent to the source-file load order
      (verified by the bundle regression suite on every release). -->
-<script src="dist/bime.min.js?v=3.0.3"
-        integrity="sha384-j7R0Kt4Mvv4fDatJ3fp7rxkf/Ms08OvCLHnyxIA5SWxKcbXxbSrsqr1XpmLR8zM+"
+<script src="dist/bime.min.js?v=3.0.4"
+        integrity="sha384-Vk5OYQf0QBMtkkWpUEftrI0oWPRER5r1sfkjR4aoquv14NdNigXQBimQfvHvDS+l"
         crossorigin="anonymous"></script>
 <!-- The built-in library is requested lazily from js/workbench.js only when
      search opens or runs, so the editor canvas stays first-paint critical. -->
-<script src="js/workbench.js?v=3.0.3"></script>
+<script src="js/workbench.js?v=3.0.4"></script>
 </body>
 </html>

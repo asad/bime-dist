@@ -69,6 +69,7 @@ function loadAll() {
     require_editor('SmilesWriter');
     require_editor('SmartsParser');
     require_editor('SmartsMatch');
+    require_editor('Smirks');
     require_editor('CIPStereo');
     require_editor('SMSDGraph');
     require_editor('SMSDRings');

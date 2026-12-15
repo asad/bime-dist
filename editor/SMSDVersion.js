@@ -9,7 +9,7 @@
      */
     window.SMSD_VERSION = {
         // BIME release this version metadata was bundled with.
-        bimeVersion: '3.0.3',
+        bimeVersion: '3.0.4',
         modules: {
             SMSDGraph:  { source: 'mol_graph', status: 'ready' },
             SMSDVF2:    { source: 'subgraph',  status: 'ready' },

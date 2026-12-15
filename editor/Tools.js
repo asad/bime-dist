@@ -210,6 +210,14 @@
             this.editor.saveHistory();
             mol.removeBond(bond.id);
             this.editor.changed();
+            return;
+        }
+        var note = this.editor.renderer && this.editor.renderer.noteAt
+            ? this.editor.renderer.noteAt(pos.x, pos.y) : null;
+        if (note) {
+            this.editor.saveHistory();
+            mol.removeNote(note.id);
+            this.editor.annotationsChanged();
         }
     };
 
@@ -440,11 +448,52 @@
         var bond = mol.getBondAt(pos.x, pos.y);
         if (bond) {
             this.editor.saveHistory();
-            if (bond.stereo === Molecule.STEREO_NONE) bond.stereo = Molecule.STEREO_WEDGE;
-            else if (bond.stereo === Molecule.STEREO_WEDGE) bond.stereo = Molecule.STEREO_DASH;
-            else bond.stereo = Molecule.STEREO_NONE;
+            StereoBondTool.cycle(mol, bond);
             this.editor.changed();
         }
+    };
+
+    // Each click turns a bond plain -> wedge -> hash -> plain. A wedge states
+    // the configuration of the centre at its narrow end: that end goes on the
+    // atom the wedge can describe (atom1 first), and the centre takes its
+    // @/@@ from the drawing (Molecule.wedgeChirality, which the molfile reader
+    // and writer share). Wedges the layout drew for that centre give way.
+    // Removing a centre's last wedge leaves it unspecified. On a bond that
+    // carries a / \ mark for a double bond, the wedge is held in depictStereo
+    // (depictStereoDrawn) so the mark, and the double bond's E/Z, are kept.
+    StereoBondTool.cycle = function(mol, bond) {
+        if (bond.type !== Molecule.BOND_SINGLE) return;
+        var marked = bond.stereoKind === 'directional' && (bond.stereo === 1 || bond.stereo === 6);
+        var held = !!(bond.depictStereoDrawn && bond.depictStereo);
+        var current = marked ? (held ? bond.depictStereo : Molecule.STEREO_NONE)
+            : (bond.stereoKind === 'wedge' ? bond.stereo : Molecule.STEREO_NONE);
+        var next = current === Molecule.STEREO_NONE ? Molecule.STEREO_WEDGE
+            : (current === Molecule.STEREO_WEDGE ? Molecule.STEREO_DASH : Molecule.STEREO_NONE);
+        function describes(atomId) {
+            var atom = mol.getAtom(atomId), other = bond.otherAtom(atomId);
+            return !!atom && Math.abs(Molecule.wedgeVolume(mol, atom, function(id) {
+                return id === other ? 1 : 0;
+            })) >= 1e-3;
+        }
+        var narrow = marked && held ? bond.depictStereoFromAtom : bond.atom1;
+        if (current === Molecule.STEREO_NONE && !describes(bond.atom1) && describes(bond.atom2)) narrow = bond.atom2;
+        var centre = mol.getAtom(narrow);
+        if (marked) {
+            bond.depictStereo = next;
+            bond.depictStereoFromAtom = next ? narrow : null;
+            bond.depictStereoDrawn = !!next;
+        } else {
+            if (next && narrow !== bond.atom1) { bond.atom2 = bond.atom1; bond.atom1 = narrow; }
+            bond.stereo = next;
+            bond.stereoKind = next ? 'wedge' : '';
+        }
+        if (next) {
+            mol.getBondsOfAtom(centre.id).forEach(function(b) {
+                if (b.depictStereo && !b.depictStereoDrawn) { b.depictStereo = Molecule.STEREO_NONE; b.depictStereoFromAtom = null; }
+            });
+        }
+        var stillDrawn = mol.getBondsOfAtom(centre.id).some(function(b) { return Molecule.drawnWedgeZ(b, centre.id); });
+        centre.chirality = stillDrawn ? Molecule.wedgeChirality(mol, centre) : '';
     };
 
     // =========================================================================
@@ -848,6 +897,274 @@
     };
 
     // =========================================================================
+    // Charge Tool — click an atom to raise (+) or lower (−) its formal charge
+    // =========================================================================
+    var MAX_ABS_CHARGE = 15;   // the CTfile M  CHG range
+
+    function ChargeTool(editor, delta) {
+        BaseTool.call(this, editor);
+        this.delta = delta > 0 ? 1 : -1;
+    }
+    ChargeTool.prototype = Object.create(BaseTool.prototype);
+
+    ChargeTool.prototype.onMouseDown = function(e, mol, pos) {
+        var atom = mol.getAtomAt(pos.x, pos.y);
+        if (!atom) { this.editor.showInfo('Click an atom to change its charge'); return; }
+        this.editor.adjustCharge([atom], this.delta);
+    };
+
+    // =========================================================================
+    // R-group Tool — click an atom to make it R1; click again for R2 … R32
+    // (Shift-click steps back). Click empty canvas to place a new R1.
+    // =========================================================================
+    function RGroupTool(editor) {
+        BaseTool.call(this, editor);
+    }
+    RGroupTool.prototype = Object.create(BaseTool.prototype);
+
+    RGroupTool.prototype.onMouseDown = function(e, mol, pos) {
+        var atom = mol.getAtomAt(pos.x, pos.y);
+        var back = !!(e && e.shiftKey);
+        var max = Molecule.MAX_RGROUP || 32;
+        if (atom && mol.isMulticentreStar && mol.isMulticentreStar(atom.id)) {
+            this.editor.showInfo('The centre of a position-variation bond cannot be an R-group');
+            return;
+        }
+        this.editor.saveHistory();
+        if (!atom) {
+            atom = mol.addAtom('R#', pos.x, pos.y);
+            atom.rgroup = 1;
+        } else if (atom.symbol === 'R#' && atom.rgroup > 0) {
+            atom.rgroup = back ? (atom.rgroup === 1 ? max : atom.rgroup - 1)
+                               : (atom.rgroup % max) + 1;
+        } else {
+            atom.symbol = 'R#';
+            atom.rgroup = back ? max : 1;
+            atom.charge = 0;
+            atom.isotope = 0;
+            atom.radical = 0;
+            atom.hydrogens = -1;
+            atom.aromatic = false;
+            atom.chirality = '';
+            atom.attachPoint = 0;
+        }
+        this.editor.changed();
+        this.editor.showInfo('R' + atom.rgroup);
+    };
+
+    // =========================================================================
+    // Attachment-point Tool — on an R-group member fragment, click an atom to
+    // cycle its attachment point: first → second → both → none.
+    // =========================================================================
+    function AttachPointTool(editor) {
+        BaseTool.call(this, editor);
+    }
+    AttachPointTool.prototype = Object.create(BaseTool.prototype);
+
+    AttachPointTool.prototype.onMouseDown = function(e, mol, pos) {
+        var atom = mol.getAtomAt(pos.x, pos.y);
+        if (!atom) { this.editor.showInfo('Click an atom of an R-group member to mark its attachment point'); return; }
+        if (atom.symbol === 'R#' || atom.symbol === '*') {
+            this.editor.showInfo('An attachment point belongs on a real atom of the member fragment');
+            return;
+        }
+        this.editor.saveHistory();
+        atom.attachPoint = ((atom.attachPoint || 0) + 1) % 4;
+        this.editor.changed();
+        var NAMES = ['No attachment point', 'First attachment point', 'Second attachment point',
+                     'First and second attachment points'];
+        this.editor.showInfo(NAMES[atom.attachPoint]);
+    };
+
+    // =========================================================================
+    // R-group member Tool — click a fragment to make it a member of an
+    // R-group definition. Clicks step through the R numbers the drawing
+    // uses (R1 if none), then back to "not a member"; Shift-click clears.
+    // =========================================================================
+    function RGroupMemberTool(editor) {
+        BaseTool.call(this, editor);
+    }
+    RGroupMemberTool.prototype = Object.create(BaseTool.prototype);
+
+    RGroupMemberTool.prototype.onMouseDown = function(e, mol, pos) {
+        var atom = mol.getAtomAt(pos.x, pos.y);
+        if (!atom) {
+            var bond = mol.getBondAt(pos.x, pos.y);
+            atom = bond ? mol.getAtom(bond.atom1) : null;
+        }
+        if (!atom) { this.editor.showInfo('Click a fragment to make it an R-group member'); return; }
+        var frag = mol._fragmentOf(atom.id, -1);
+        var used = {};
+        mol.atoms.forEach(function(a) {
+            if (a.symbol === 'R#' && a.rgroup > 0 && frag.indexOf(a.id) < 0) used[a.rgroup] = true;
+        });
+        var cycle = Object.keys(used).map(Number).sort(function(a, b) { return a - b; });
+        if (!cycle.length) cycle = [1];
+        var current = atom.rgroupMember || 0;
+        var next;
+        if (e && e.shiftKey) next = 0;
+        else {
+            var at = cycle.indexOf(current);
+            next = current === 0 ? cycle[0] : (at >= 0 && at + 1 < cycle.length ? cycle[at + 1] : 0);
+        }
+        this.editor.saveHistory();
+        for (var i = 0; i < frag.length; i++) mol.getAtom(frag[i]).rgroupMember = next;
+        this.editor.changed();
+        var hasAp = frag.some(function(id) { return mol.getAtom(id).attachPoint; });
+        this.editor.showInfo(next ? 'Member of R' + next + (hasAp ? '' : ' \u2014 mark its attachment point with Attach')
+                                  : 'No longer an R-group member');
+    };
+
+    // =========================================================================
+    // Position-variation Tool — pick the ring atoms the substituent may sit
+    // on (or select them first), then click the substituent atom, or empty
+    // canvas for a new one. Makes a multi-centre bond: a '*' at the centroid
+    // of the picked atoms joined to the substituent.
+    // =========================================================================
+    function MulticentreTool(editor) {
+        BaseTool.call(this, editor);
+        this._picked = [];
+    }
+    MulticentreTool.prototype = Object.create(BaseTool.prototype);
+
+    MulticentreTool.prototype.activate = function() {
+        this.active = true;
+        var mol = this.editor.molecule;
+        var sel = mol ? selectedAtoms(mol) : [];
+        this._picked = [];
+        for (var i = 0; i < sel.length; i++) {
+            if (sel[i].symbol === '*') continue;
+            this._picked.push(sel[i].id);
+            sel[i].highlighted = true;
+        }
+        if (mol) clearSelection(mol);
+        this._hint();
+    };
+
+    MulticentreTool.prototype.deactivate = function() {
+        this._clearPicked();
+        this.active = false;
+    };
+
+    MulticentreTool.prototype._clearPicked = function() {
+        var mol = this.editor.molecule;
+        for (var i = 0; i < this._picked.length; i++) {
+            var a = mol && mol.getAtom(this._picked[i]);
+            if (a) a.highlighted = false;
+        }
+        this._picked = [];
+    };
+
+    MulticentreTool.prototype._hint = function() {
+        var n = this._picked.length;
+        this.editor.showInfo(n < 2
+            ? 'Position variation: pick the ring atoms the substituent may sit on (' + n + ' picked)'
+            : n + ' atoms picked: click the substituent atom, or empty canvas for a new one');
+    };
+
+    MulticentreTool.prototype._sameFragment = function(mol, atomId) {
+        if (!this._picked.length) return true;
+        var frag = mol._fragmentOf(this._picked[0], -1);
+        return frag.indexOf(atomId) >= 0;
+    };
+
+    MulticentreTool.prototype.onMouseDown = function(e, mol, pos) {
+        var atom = mol.getAtomAt(pos.x, pos.y);
+        if (atom && atom.symbol === '*' && mol.isMulticentreStar(atom.id)) {
+            this.editor.showInfo('That is the centre of an existing position-variation bond');
+            return;
+        }
+        var picking = atom && (this._picked.length < 2 || this._picked.indexOf(atom.id) >= 0 ||
+            (this._sameFragment(mol, atom.id) && !this._bondedToPicked(mol, atom.id)));
+        if (picking) {
+            var at = this._picked.indexOf(atom.id);
+            if (at >= 0) { this._picked.splice(at, 1); atom.highlighted = false; }
+            else { this._picked.push(atom.id); atom.highlighted = true; }
+            this.editor.render();
+            this._hint();
+            return;
+        }
+        if (this._picked.length < 2) { this._hint(); return; }
+
+        this.editor.saveHistory();
+        var sub = atom;
+        if (!sub) {
+            var sym = this.editor._currentElement || 'C';
+            sub = mol.addAtom(sym, pos.x, pos.y);
+        } else {
+            // A substituent already drawn on one of the picked atoms moves to
+            // the variable position.
+            for (var i = 0; i < this._picked.length; i++) {
+                var direct = mol.getBondBetween(sub.id, this._picked[i]);
+                if (direct) mol.removeBond(direct.id);
+            }
+        }
+        var picked = this._picked.slice();
+        this._clearPicked();
+        var bond = mol.addMulticentreBond(sub.id, picked, Molecule.BOND_SINGLE);
+        if (!bond) {
+            this.editor._doAction('undo');
+            this.editor.showInfo('Could not make the position-variation bond');
+            return;
+        }
+        this.editor.changed();
+        this.editor.showInfo('Position variation over ' + picked.length + ' atoms');
+    };
+
+    // A substituent bonded directly to a picked atom (other than a ring
+    // neighbour) is the thing being made variable, not another endpoint.
+    MulticentreTool.prototype._bondedToPicked = function(mol, atomId) {
+        if (this._picked.length < 2) return false;
+        var ring = mol.findRings ? mol.findRings(8) : [];
+        var inRing = false;
+        for (var r = 0; r < ring.length; r++) {
+            var ringAtoms = ring[r].atoms || ring[r];
+            if (ringAtoms.indexOf(atomId) >= 0) { inRing = true; break; }
+        }
+        if (inRing) return false;
+        for (var i = 0; i < this._picked.length; i++) {
+            if (mol.getBondBetween(atomId, this._picked[i])) return true;
+        }
+        return false;
+    };
+
+    // =========================================================================
+    // Note Tool — click empty canvas to place a text note; click a note to
+    // edit it (an empty text removes it); drag a note to move it.
+    // =========================================================================
+    function NoteTool(editor) {
+        BaseTool.call(this, editor);
+        this._drag = null;
+    }
+    NoteTool.prototype = Object.create(BaseTool.prototype);
+
+    NoteTool.prototype.onMouseDown = function(e, mol, pos) {
+        var note = this.editor.renderer && this.editor.renderer.noteAt
+            ? this.editor.renderer.noteAt(pos.x, pos.y) : null;
+        this._drag = { note: note, x: pos.x, y: pos.y, moved: false, saved: false };
+    };
+
+    NoteTool.prototype.onMouseMove = function(e, mol, pos) {
+        var d = this._drag;
+        if (!d || !d.note) return;
+        var dx = pos.x - d.x, dy = pos.y - d.y;
+        if (!d.moved && dx * dx + dy * dy < 9) return;
+        if (!d.saved) { this.editor.saveHistory(); d.saved = true; }
+        d.moved = true;
+        d.note.x += dx; d.note.y += dy;
+        d.x = pos.x; d.y = pos.y;
+        this.editor.scheduleRender();
+    };
+
+    NoteTool.prototype.onMouseUp = function(e, mol, pos) {
+        var d = this._drag;
+        this._drag = null;
+        if (!d) return;
+        if (d.moved) { this.editor.annotationsChanged(); return; }
+        this.editor.editNote(d.note, d.note ? null : { x: pos.x, y: pos.y });
+    };
+
+    // =========================================================================
     // Exports
     // =========================================================================
     global.EditorTools = {
@@ -863,7 +1180,13 @@
         ReactionTool: ReactionTool,
         MapTool: MapTool,
         SelectTool: SelectTool,
-        CurlyArrowTool: CurlyArrowTool
+        CurlyArrowTool: CurlyArrowTool,
+        ChargeTool: ChargeTool,
+        RGroupTool: RGroupTool,
+        RGroupMemberTool: RGroupMemberTool,
+        AttachPointTool: AttachPointTool,
+        MulticentreTool: MulticentreTool,
+        NoteTool: NoteTool
     };
 
 })(typeof window !== 'undefined' ? window : this);

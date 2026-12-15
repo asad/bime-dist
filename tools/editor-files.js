@@ -9,58 +9,74 @@
  */
 'use strict';
 
-var FILES = [
-    // v2.0.33: shared helpers loaded BEFORE the modules that depend on them.
-    'XmlUtil.js',
-    'CurlyArrowEndpoint.js',
-    'Molecule.js',
-    'Layout.js',
-    'Templates.js',
-    'MetaboliteLibrary.js',
-    'SmilesParser.js',
-    'SmilesWriter.js',
-    'MolfileWriter.js',
-    'Renderer.js',
-    'History.js',
-    'Tools.js',
-    'CIPStereo.js',
-    'SmartsParser.js',
-    'SmartsMatch.js',
-    'SmartsWriter.js',
-    'ImageExport.js',
-    'ExportStamp.js',
-    'ToolbarPrefs.js',
-    'MolEditor.js',
-    'SMSDVersion.js',
-    'SMSDGraph.js',
-    'SMSDVF2.js',
-    'SMSDMCS.js',
-    'SMSDRings.js',
-    'SMSDBatch.js',
-    'SMSDLayout.js',
-    'SDGLayout.js',
-    'sdg/Congestion.js',
-    'sdg/LayoutQuality.js',
-    'sdg/HydrogenPlacer.js',
-    'sdg/OverlapResolver.js',
-    'sdg/AtomPlacer.js',
-    'sdg/RingPlacer.js',
-    'sdg/MacroCycleLayout.js',
-    'sdg/IdentityTemplateLibrary.js',
-    'sdg/TemplateHandler.js',
-    'sdg/LayoutRefiner.js',
-    'sdg/CorrectGeometricConfiguration.js',
-    'sdg/NonplanarBonds.js',
-    'sdg/StructureDiagramGenerator.js',
-    'MLDepict.js',
-    'ml-depict-weights.js',
-    'RDT.js',
-    'AtomTrace.js',
-    'PageFormats.js',
-    'CanvasView.js',
-    'CanvasSurface.js',
-    'FocusLens.js',
-];
+/** Each module belongs to one block. Preserve dependency order across profiles. */
+var MODULES = {
+    'XmlUtil.js': 'structure',
+    'CurlyArrowEndpoint.js': 'drawing',
+    'Molecule.js': 'structure',
+    'Layout.js': 'drawing',
+    'Templates.js': 'drawing',
+    'MetaboliteLibrary.js': 'library',
+    'SmilesParser.js': 'structure',
+    'SmilesWriter.js': 'drawing',
+    'MolfileWriter.js': 'drawing',
+    'Renderer.js': 'drawing',
+    'History.js': 'drawing',
+    'Tools.js': 'drawing',
+    'CIPStereo.js': 'drawing',
+    'SmartsParser.js': 'drawing',
+    'SmartsMatch.js': 'drawing',
+    'SmartsWriter.js': 'drawing',
+    'Smirks.js': 'transforms',
+    'ImageExport.js': 'drawing',
+    'ExportStamp.js': 'structure',
+    'ToolbarPrefs.js': 'drawing',
+    'MolEditor.js': 'drawing',
+    'SMSDVersion.js': 'drawing',
+    'SMSDGraph.js': 'drawing',
+    'SMSDVF2.js': 'mapping',
+    'SMSDMCS.js': 'mapping',
+    'SMSDRings.js': 'drawing',
+    'SMSDBatch.js': 'mapping',
+    'SMSDLayout.js': 'drawing',
+    'SDGLayout.js': 'drawing',
+    'sdg/Congestion.js': 'drawing',
+    'sdg/LayoutQuality.js': 'drawing',
+    'sdg/HydrogenPlacer.js': 'drawing',
+    'sdg/OverlapResolver.js': 'drawing',
+    'sdg/AtomPlacer.js': 'drawing',
+    'sdg/RingPlacer.js': 'drawing',
+    'sdg/MacroCycleLayout.js': 'drawing',
+    'sdg/IdentityTemplateLibrary.js': 'drawing',
+    'sdg/TemplateHandler.js': 'drawing',
+    'sdg/LayoutRefiner.js': 'drawing',
+    'sdg/CorrectGeometricConfiguration.js': 'drawing',
+    'sdg/NonplanarBonds.js': 'drawing',
+    'sdg/StructureDiagramGenerator.js': 'drawing',
+    'MLDepict.js': 'drawing',
+    'ml-depict-weights.js': 'drawing',
+    'RDT.js': 'mapping',
+    'AtomTrace.js': 'library',
+    'PageFormats.js': 'library',
+    'CanvasView.js': 'drawing',
+    'CanvasSurface.js': 'library',
+    'FocusLens.js': 'library'
+};
+var FILES = Object.keys(MODULES);
+var PROFILES = {
+    parse: ['structure'],
+    reaction: ['structure', 'drawing'],
+    core: ['structure', 'drawing', 'mapping', 'library', 'transforms']
+};
+
+/** Only named blocks enter reduced builds. Unclassified blocks stay private. */
+function filesFor(profile) {
+    if (profile === 'full') return FILES.slice();
+    if (!Object.prototype.hasOwnProperty.call(PROFILES, profile)) {
+        throw new Error('Unknown editor profile: ' + profile);
+    }
+    return FILES.filter(function(file) { return PROFILES[profile].indexOf(MODULES[file]) !== -1; });
+}
 
 function scriptTags(version) {
     return FILES.map(function (file) {
@@ -71,5 +87,6 @@ function scriptTags(version) {
 
 module.exports = {
     FILES: FILES,
+    filesFor: filesFor,
     scriptTags: scriptTags
 };

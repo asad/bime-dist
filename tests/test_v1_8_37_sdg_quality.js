@@ -73,7 +73,10 @@ test('LayoutQuality counts non-shared bond crossings', function () {
 
 test('LayoutQuality accepts saturated cage projection crossings', function () {
     var mol = SmilesParser.parse('CC12CC3CC(C1)(CC(C3)(C2)N)C');
-    Layout.layout(mol);
+    // Exercise a crossed projection even when automatic layout avoids it.
+    var xy = [[-60,-11], [-30,-11], [-35,18], [-12,37], [5,12], [14,-16], [-10,-34],
+              [43,-8], [22,14], [17,44], [0,-5], [53,11], [38,-35]];
+    mol.atoms.forEach(function(a, i) { a.x = xy[i][0]; a.y = xy[i][1]; });
     var q = Layout.quality(mol);
     assert.strictEqual(q.crossings, 0);
     assert.strictEqual(q.cageCrossings, 1);

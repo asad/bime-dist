@@ -49,24 +49,17 @@ var SHIM_PATH = path.join(ROOT, 'tests', 'shim.js');
 // restores the full CLI with no other change. Mirrors js/workbench.js.
 var PATHWAY_ENABLED = false;
 
-function loadEditor() {
+function loadEditor(profile) {
     // Pre-bundled binaries (bun --compile) statically load the whole editor
     // before main() runs, so the engine is already on globalThis. Skip the
     // filesystem-relative dynamic requires below (a static bundler cannot
     // follow them). Under Node/pkg the engine is not yet present, so this is
     // a no-op on first call and the normal load path runs.
     if (globalThis.RDT && globalThis.SmilesParser && globalThis.Layout) { return globalThis; }
-    var shim = require(SHIM_PATH);
-    shim.loadAll();
-    require(path.join(ROOT, 'editor', 'RDT.js'));
-    require(path.join(ROOT, 'editor', 'AtomTrace.js'));
-    require(path.join(ROOT, 'editor', 'MetaboliteLibrary.js'));
-    try { require(path.join(ROOT, 'editor', 'PathwayLayout.js')); } catch (e) { /* pathway engine ships separately */ }
-    try { require(path.join(ROOT, 'editor', 'PathwayIO.js')); } catch (e) { /* pathway engine ships separately */ }
-    require(path.join(ROOT, 'editor', 'Layout.js'));
-    require(path.join(ROOT, 'editor', 'ImageExport.js'));
-    require(path.join(ROOT, 'editor', 'MolfileWriter.js'));
-    require(path.join(ROOT, 'editor', 'ExportStamp.js'));
+    require(SHIM_PATH);
+    require('./editor-files.js').filesFor(profile || (PATHWAY_ENABLED ? 'full' : 'core')).forEach(function(file) {
+        require(path.join(ROOT, 'editor', file));
+    });
     return globalThis;
 }
 
@@ -82,7 +75,7 @@ function parseArgs(argv) {
         if (a.indexOf('--') === 0) {
             var key = a.slice(2);
             var next = argv[i + 1];
-            if (next && next.indexOf('--') !== 0) {
+            if (key !== 'canonical' && key !== 'keep-mapping' && next && next.indexOf('--') !== 0) {
                 args.flags[key] = next;
                 i += 2;
             } else {
@@ -118,6 +111,11 @@ function readInput(positional, inFlag) {
     return null;
 }
 
+function readSmiles(positional, inFlag) {
+    var text = readInput(positional, inFlag);
+    return text && ExportStamp.unstampSmiles(text);
+}
+
 function writeOutput(text, outFlag) {
     if (outFlag) {
         fs.writeFileSync(outFlag, text);
@@ -125,6 +123,21 @@ function writeOutput(text, outFlag) {
     }
     process.stdout.write(text);
     if (text.length && text.charAt(text.length - 1) !== '\n') { process.stdout.write('\n'); }
+}
+
+// --style: colours and text for SVG output, as JSON or a JSON file; any
+// subset of Molecule.DRAW_STYLE, e.g. {"cleaved":"#ff0000","fontSize":15}.
+function readStyle(value) {
+    if (value === undefined || value === true) { return undefined; }
+    var text = String(value);
+    try {
+        if (!/^\s*\{/.test(text) && fs.existsSync(text)) { text = fs.readFileSync(text, 'utf8'); }
+        var style = JSON.parse(text);
+        if (!style || typeof style !== 'object' || Array.isArray(style)) { throw new Error('not an object'); }
+        return style;
+    } catch (e) {
+        die('--style: needs a JSON object or a JSON file (' + e.message + ')');
+    }
 }
 
 function die(message, code) {
@@ -135,7 +148,7 @@ function die(message, code) {
 // ---------- subcommands -----------------------------------------------------
 
 function cmdVersion() {
-    var versions = require(path.join(ROOT, 'versions.json'));
+    var versions = require('../versions.json');
     loadEditor();
     var out = [
         'bime ' + versions.bime,
@@ -147,10 +160,10 @@ function cmdVersion() {
 }
 
 function cmdParse(args) {
-    loadEditor();
-    var smi = readInput(args._[1], args.flags['in']);
+    loadEditor('parse');
+    var smi = readSmiles(args._[1], args.flags['in']);
     if (!smi) { die('parse: needs a SMILES (positional, --in, or stdin)'); }
-    var rxn = SmilesParser.parse(smi);
+    var rxn = SmilesParser.parse(smi, null, { skipLayout: true });
     if (rxn.parseErrors && rxn.parseErrors.length) {
         die('parse failed: ' + rxn.parseErrors.join('; '));
     }
@@ -158,6 +171,8 @@ function cmdParse(args) {
         smiles: smi,
         atomCount: rxn.atoms.length,
         bondCount: rxn.bonds.length,
+        ringCount: rxn.ringCount(),
+        aromaticAtomCount: Object.keys(Molecule.perceiveAromaticity(rxn)).length,
         elements: {},
         charges: 0,
         stereo: 0,
@@ -167,7 +182,7 @@ function cmdParse(args) {
         var sym = rxn.atoms[i].symbol;
         report.elements[sym] = (report.elements[sym] || 0) + 1;
         if ((rxn.atoms[i].charge || 0) !== 0) { report.charges++; }
-        if (rxn.atoms[i].stereo) { report.stereo++; }
+        if (rxn.atoms[i].chirality) { report.stereo++; }
     }
     if (args.flags['format'] === 'json') {
         writeOutput(JSON.stringify(report, null, 2), args.flags['out']);
@@ -176,6 +191,8 @@ function cmdParse(args) {
             'SMILES:        ' + report.smiles,
             'Atoms:         ' + report.atomCount,
             'Bonds:         ' + report.bondCount,
+            'Rings:         ' + report.ringCount,
+            'Aromatic atoms: ' + report.aromaticAtomCount,
             'Charges:       ' + report.charges,
             'Stereo atoms:  ' + report.stereo,
             'Reaction:      ' + (report.hasReactionArrow ? 'yes' : 'no'),
@@ -189,31 +206,112 @@ function cmdParse(args) {
     }
 }
 
+// Reaction SMARTS / SMIRKS. With a plain molecule the pattern is applied as
+// a transform; with an atom-mapped reaction it is checked against it.
+function cmdSmirks(args) {
+    loadEditor();
+    var pattern = args._[1];
+    if (!pattern) { die('smirks: needs a reaction pattern, e.g. "[C:1]=[C:2]>>[C:1][C:2]"'); }
+    // --on carries the molecule itself; --in names a file holding it.
+    var on = args.flags['on'];
+    var smi = readSmiles(args._[2] || (typeof on === 'string' ? on : null), args.flags['in']);
+    if (!smi) { die('smirks: needs a molecule or reaction (positional, --on, --in, or stdin)'); }
+
+    var t = Smirks.parse(pattern);
+    if (t.errors.length) { die('smirks: ' + t.errors.join('; ')); }
+
+    var mol = SmilesParser.parse(smi);
+    if (mol.parseErrors && mol.parseErrors.length) {
+        die('smirks: the input could not be read: ' + mol.parseErrors.join('; '));
+    }
+
+    var mode = args.flags['mode'] || 'auto';
+    if (mode === 'auto') { mode = mol.reactionArrow ? 'match' : 'apply'; }
+    if (mode !== 'apply' && mode !== 'match') { die('smirks: --mode is apply or match'); }
+
+    var report = { pattern: pattern, mode: mode, input: smi };
+
+    if (mode === 'apply') {
+        var res = Smirks.apply(mol, t, {
+            maxProducts: args.flags['max'],
+            mapNumbers: !!args.flags['map-numbers']
+        });
+        report.matches = res.matches;
+        report.truncated = res.truncated;
+        report.products = res.products.map(function(p) { return SmilesWriter.write(p); });
+        report.errors = res.errors;
+    } else {
+        var m = Smirks.matchReaction(mol, t, { maxTries: args.flags['max-tries'] });
+        report.matched = m.matched;
+        report.reason = m.reason;
+        report.tried = m.tried;
+        report.truncated = m.truncated;
+        report.errors = m.errors;
+        // Report the reaction's own map numbers, not BIME's internal atom
+        // ids: those are the numbers a caller shares with us.
+        report.atoms = {};
+        if (m.atoms) {
+            Object.keys(m.atoms).sort(function(a, b) { return a - b; }).forEach(function(n) {
+                var ra = mol.getAtom(m.atoms[n].reactant);
+                report.atoms[n] = {
+                    element: ra ? ra.symbol : '',
+                    reactantMap: m.atoms[n].reactantMap,
+                    productMap: m.atoms[n].productMap
+                };
+            });
+        }
+    }
+
+    if (args.flags['format'] === 'json') {
+        writeOutput(JSON.stringify(report, null, 2), args.flags['out']);
+        return;
+    }
+
+    var lines = ['Pattern:  ' + pattern, 'Input:    ' + smi];
+    if (mode === 'apply') {
+        lines.push('Matches:  ' + report.matches);
+        lines.push('Products: ' + (report.products.length || 'none'));
+        if (report.truncated) lines.push('Search stopped at the match or product limit.');
+        report.products.forEach(function(p) { lines.push('  ' + p); });
+    } else {
+        lines.push('Follows:  ' + (report.matched ? 'yes' : (report.truncated ? 'unknown' : 'no') +
+            (report.reason ? ' (' + report.reason + ')' : '')));
+        Object.keys(report.atoms).forEach(function(n) {
+            lines.push('  map ' + n + ': ' + report.atoms[n].element +
+                ' reactant ' + report.atoms[n].reactantMap +
+                ' -> product ' + report.atoms[n].productMap);
+        });
+    }
+    (report.errors || []).forEach(function(e) { lines.push('Error:    ' + e); });
+    writeOutput(lines.join('\n'), args.flags['out']);
+}
+
+function cleanLayout(mol) {
+    // The parser has already laid out each reaction component relative to the arrow.
+    if (mol.reactionArrow || !mol.atoms.length) return;
+    Layout.layout(mol);
+}
+
 function cmdClean(args) {
     loadEditor();
-    var smi = readInput(args._[1], args.flags['in']);
+    var smi = readSmiles(args._[1], args.flags['in']);
     if (!smi) { die('clean: needs a SMILES'); }
-    var mol = SmilesParser.parse(smi);
+    var mol = SmilesParser.parse(smi, null, { skipLayout: true });
     if (mol.parseErrors && mol.parseErrors.length) {
         die('clean: parse failed: ' + mol.parseErrors.join('; '));
     }
-    if (typeof Layout !== 'undefined' && Layout.layout) {
-        for (var i = 0; i < mol.atoms.length; i++) {
-            mol.atoms[i].x = (i % 6) * 0.5 - 1.25;
-            mol.atoms[i].y = Math.floor(i / 6) * 0.5 - 1.25;
-        }
-        Layout.layout(mol);
-    }
+    cleanLayout(mol);
+    var smiles = SmilesWriter.write(mol, { canonical: !!args.flags.canonical });
     if (args.flags['format'] === 'json') {
         var coords = mol.atoms.map(function(a) {
             return { id: a.id, symbol: a.symbol, x: a.x, y: a.y };
         });
         writeOutput(JSON.stringify({
-            smiles: SmilesWriter.write(mol),
+            smiles: smiles,
             coords: coords
         }, null, 2), args.flags['out']);
     } else {
-        writeOutput(SmilesWriter.write(mol), args.flags['out']);
+        writeOutput(smiles, args.flags['out']);
     }
 }
 
@@ -224,18 +322,10 @@ function cmdClean(args) {
 // changes and the colour grouping are derived from it (not re-solved).
 function resultFromExistingMapping(rxn) {
     var sides = RDT._splitReactionSides(rxn);
-    var prodByMap = {};
-    sides.products.forEach(function (m) {
-        m.atoms.forEach(function (a) { if (a.mapNumber > 0) { prodByMap[a.mapNumber] = a.id; } });
-    });
-    var mapping = {}, mapped = 0;
-    sides.reactants.forEach(function (m) {
-        m.atoms.forEach(function (a) {
-            if (a.mapNumber > 0 && prodByMap[a.mapNumber] != null) {
-                mapping[a.id] = prodByMap[a.mapNumber]; mapped++;
-            }
-        });
-    });
+    var existing = RDT.readAtomMaps(sides);
+    if (existing.error) die('aam --keep-mapping: ' + existing.error);
+    var mapping = {}, mapped = existing.pairs.length;
+    existing.pairs.forEach(function(pair) { mapping[pair[0]] = pair[1]; });
     if (mapped === 0) {
         die('aam --keep-mapping: the reaction carries no atom-map numbers ' +
             '(e.g. "[CH3:1][CH2:2][OH:3]>>[CH3:1][CH:2]=[O:3]"). ' +
@@ -254,13 +344,16 @@ function resultFromExistingMapping(rxn) {
 
 function cmdAam(args) {
     loadEditor();
-    var smi = readInput(args._[1], args.flags['in']);
+    var smi = readSmiles(args._[1], args.flags['in']);
     if (!smi) { die('aam: needs a reaction SMILES (A>>B form)'); }
     var rxn = SmilesParser.parse(smi);
     if (rxn.parseErrors && rxn.parseErrors.length) {
         die('aam: parse failed: ' + rxn.parseErrors.join('; '));
     }
-    var opts = {};
+    if (args.flags.canonical && args.flags['keep-mapping']) {
+        die('aam: choose --canonical or --keep-mapping, not both');
+    }
+    var opts = { canonical: !!args.flags.canonical };
     if (args.flags['no-chemistry-aware']) { opts.chemistryAware = false; }
     if (args.flags['timeout-ms']) { opts.timeoutMs = parseInt(args.flags['timeout-ms'], 10); }
     // --keep-mapping: use the input :n atom-map numbers as-is (no re-solve);
@@ -270,6 +363,7 @@ function cmdAam(args) {
         : RDT.mapReaction(rxn, opts);
     var format = args.flags['format'] || 'text';
     if (format === 'svg') {
+        if (!Object.keys(res.mapping || {}).length) die('aam: ' + (res.warnings || [res.status]).join('; '));
         // v2.4.13: render the mapped reaction as a publication-quality figure —
         // colour mol + atom-atom map numbers + bond changes (red cleaved /
         // green formed / amber order) + sub-fragment trace colouring. (No
@@ -287,6 +381,7 @@ function cmdAam(args) {
         if (args.flags['no-map-numbers']) { rmOpts.showMapNumbers = false; }
         if (args.flags['no-labels']) { rmOpts.labels = false; }   // suppress compound name/id captions
         if (args.flags['ids']) { rmOpts.showIds = true; }         // caption with KEGG id instead of name
+        if (args.flags['style'] !== undefined) { rmOpts.style = readStyle(args.flags['style']); }
         var _rmW = parseInt(args.flags['width'], 10);
         var _rmH = parseInt(args.flags['height'], 10);
         if (isFinite(_rmW) && _rmW > 0) { rmOpts.width = _rmW; }   // ignore non-numeric --width (fall back to auto-fit)
@@ -297,8 +392,24 @@ function cmdAam(args) {
         }
         writeOutput(rmSvg, args.flags['out']);
     } else if (format === 'json') {
+        // The mapped reaction as SMILES with :n map numbers, and each bond
+        // change's end atoms by map number, so a caller can tie both to its
+        // own copy of the reaction (mapping and bondChanges use BIME's ids).
+        var mapOf = function(id) {
+            var a = id === null || id === undefined ? null : rxn.getAtom(id);
+            return a && a.mapNumber > 0 ? a.mapNumber : null;
+        };
+        var changes = (res.bondChanges || []).map(function(c) {
+            var out = {};
+            for (var k in c) { if (c.hasOwnProperty(k)) { out[k] = c[k]; } }
+            var b = rxn.getBond(c.reactantBond !== null && c.reactantBond !== undefined ? c.reactantBond : c.productBond);
+            out.maps = b ? [mapOf(b.atom1), mapOf(b.atom2)] : (c.atoms || []).map(mapOf);
+            return out;
+        });
         var slim = {
             status: res.status,
+            mappedSmiles: res.mapping && Object.keys(res.mapping).length ? SmilesWriter.write(rxn, opts) : null,
+            warnings: res.warnings || [],
             score: res.score,
             confidence: res.confidence,
             decisiveness: res.decisiveness,
@@ -306,7 +417,7 @@ function cmdAam(args) {
             timedOut: !!res.timedOut,
             mappedCount: Object.keys(res.mapping || {}).length,
             mapping: res.mapping,
-            bondChanges: res.bondChanges,
+            bondChanges: changes,
             reactionClass: res.reactionClass,
             classReason: res.classReason,
             diagnostic: res.diagnostic
@@ -318,12 +429,14 @@ function cmdAam(args) {
             'Quality:      ' + (res.quality || '-'),
             'Score:        ' + res.score,
             'Mapped atoms: ' + Object.keys(res.mapping || {}).length,
+            'Mapped:       ' + (Object.keys(res.mapping || {}).length ? SmilesWriter.write(rxn, opts) : '-'),
             'Bond changes: ' + (res.bondChanges ? res.bondChanges.length : 0),
             'Reaction:     ' + (res.reactionClass || '(unknown)'),
             'Confidence:   ' + (res.confidence || 0).toFixed(3),
             'Decisiveness: ' + (res.decisiveness || 0).toFixed(3),
             'Timed out:    ' + (!!res.timedOut)
         ];
+        if (res.warnings && res.warnings.length) lines.push('Warnings:     ' + res.warnings.join('; '));
         writeOutput(lines.join('\n'), args.flags['out']);
     }
 }
@@ -574,20 +687,14 @@ function cmdMoiety(args) {
 
 function cmdExport(args) {
     loadEditor();
-    var smi = readInput(args._[1], args.flags['in']);
+    var smi = readSmiles(args._[1], args.flags['in']);
     if (!smi) { die('export: needs a SMILES'); }
     var format = (args.flags['format'] || 'smiles').toLowerCase();
-    var mol = SmilesParser.parse(smi);
+    var mol = SmilesParser.parse(smi, null, { skipLayout: true });
     if (mol.parseErrors && mol.parseErrors.length) {
         die('export: parse failed: ' + mol.parseErrors.join('; '));
     }
-    if (typeof Layout !== 'undefined' && Layout.layout && mol.atoms.length) {
-        for (var i = 0; i < mol.atoms.length; i++) {
-            mol.atoms[i].x = (i % 6) * 0.5 - 1.25;
-            mol.atoms[i].y = Math.floor(i / 6) * 0.5 - 1.25;
-        }
-        Layout.layout(mol);
-    }
+    cleanLayout(mol);
     // v2.0.65: default-on provenance stamping. The CLI runs every
     // export through ExportStamp before emit so the artefact carries
     // BIME version + SHA-384 fingerprint + Apache-2.0 attribution.
@@ -606,7 +713,8 @@ function cmdExport(args) {
             height: parseInt(args.flags['height'], 10) || 240,
             padding: 12,
             background: 'transparent',
-            showAtomLabels: true
+            showAtomLabels: true,
+            style: readStyle(args.flags['style'])
         });
     } else if (format === 'mol') {
         if (typeof MolfileWriter === 'undefined' || !MolfileWriter.write) {
@@ -655,7 +763,9 @@ var HELP_TOP = [
     '  version                          Print bundle + module versions.',
     '  parse <smiles>                   SMILES diagnostic (atoms, bonds, elements).',
     '  clean <smiles>                   Run Layout.layout; print canonical SMILES.',
-    '  aam   <reactionSmiles>           Atom-atom mapping (RDT.mapReaction).'
+    '  aam   <reactionSmiles>           Atom-atom mapping (RDT.mapReaction).',
+    '  smirks <pattern> --on <smiles>   Apply a reaction SMARTS / SMIRKS, or check a',
+    '                                   mapped reaction against it.'
 ].concat(PATHWAY_ENABLED ? [
     '  moiety <pathwayId> --start <met> --atoms i,j,k',
     '                                   Trace a connected-subgraph moiety through a',
@@ -682,6 +792,7 @@ var HELP_BY_CMD = {
          '    --format text|json|svg   (default: text)\n' +
          '    --no-chemistry-aware Disable the v2.0.57 aromatic-ring + stereo penalty.\n' +
          '    --timeout-ms N       Per-call timeout for the AAM solver (default: 2000).\n' +
+         '    --canonical          Number new maps by canonical reactant order.\n' +
          '    --keep-mapping       Use the input :n atom-map numbers as-is (no re-solve);\n' +
          '                         render/report a curated mapping instead of remapping it.\n' +
          '  SVG (v2.4.13) — a publication-quality mapped-reaction figure: colour mol\n' +
@@ -695,7 +806,9 @@ var HELP_BY_CMD = {
          '    --no-labels          Omit the per-component compound-name captions.\n' +
          '    --width N --height N Pin the canvas size (default: auto-fit to content).\n' +
          '    --out file           Write the SVG to a file (default: stdout).\n' +
-         '    --no-stamp           Opt out of the BIME provenance stamp.\n',
+         '    --no-stamp           Opt out of the BIME provenance stamp.\n' +
+         '    --style JSON|file    Colours and text, e.g. {"cleaved":"#ff0000","fontSize":15}\n' +
+         '                         (keys of Molecule.DRAW_STYLE).\n',
     moiety: 'bime moiety <pathwayId> --start <metabolite> --atoms i,j,k\n' +
             '  Flags:\n' +
             '    --start <name>          Start metabolite (default: pathway step[0].from).\n' +
@@ -718,8 +831,18 @@ var HELP_BY_CMD = {
               '                              stamp (default ON — embeds BIME version,\n' +
               '                              SHA-384 fingerprint, Apache-2.0\n' +
               '                              attribution into every artefact).\n',
+    smirks: 'bime smirks <pattern> --on <smiles|reactionSmiles>\n' +
+            '  With a molecule the pattern is applied as a transform; with an\n' +
+            '  atom-mapped reaction it is checked against it.\n' +
+            '  Flags:\n' +
+            '    --on <smiles>        The molecule or reaction to work on.\n' +
+            '    --mode apply|match   Default: auto, by whether the input is a reaction.\n' +
+            '    --max N              Most products to return when applying (default 100).\n' +
+            '    --map-numbers        Stamp the map numbers of the pattern on the products.\n' +
+            '    --format text|json\n' +
+            '    --out file           Write the report to a file.\n',
     parse: 'bime parse <smiles> [--format text|json]\n',
-    clean: 'bime clean <smiles> [--format text|json]\n',
+    clean: 'bime clean <smiles> [--canonical] [--format text|json]\n',
     'pathway-list': 'bime pathway-list — list ids + names of the bundled pathway templates.\n',
     version: 'bime version — print BIME + RDT + AtomTrace + ToolbarPrefs versions.\n'
 };
@@ -756,6 +879,7 @@ function main() {
         case 'parse':        return cmdParse(args);
         case 'clean':        return cmdClean(args);
         case 'aam':          return cmdAam(args);
+        case 'smirks':       return cmdSmirks(args);
         case 'moiety':       return PATHWAY_ENABLED ? cmdMoiety(args)
                                  : die('unknown command "' + cmd + '". Run `bime help` for a list.');
         case 'pathway-layout': return PATHWAY_ENABLED ? cmdPathwayLayout(args)
@@ -781,6 +905,7 @@ module.exports = {
     cmdParse: cmdParse,
     cmdClean: cmdClean,
     cmdAam: cmdAam,
+    cmdSmirks: cmdSmirks,
     cmdMoiety: cmdMoiety,
     cmdPathwayLayout: cmdPathwayLayout,
     cmdExport: cmdExport,

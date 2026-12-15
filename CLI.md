@@ -95,10 +95,10 @@ Print the bundle and module versions (all move in lockstep per release).
 
 ```bash
 $ bime version
-bime 3.0.3
-RDT.version         3.0.3
-AtomTrace.version   3.0.3
-ToolbarPrefs.version 3.0.3
+bime 3.0.4
+RDT.version         3.0.4
+AtomTrace.version   3.0.4
+ToolbarPrefs.version 3.0.4
 ```
 
 ### `parse`
@@ -128,6 +128,7 @@ Run the 2D layout engine and print the canonical SMILES.
 ```bash
 bime clean 'C1=CC=CC=C1'              # → c1ccccc1
 bime clean 'Cc1ccccc1' --format json
+bime clean 'O.CC' --canonical          # CC.O
 ```
 
 ### `aam`
@@ -156,6 +157,7 @@ Flags:
 | `--format text\|json\|svg` | output format (default `text`) |
 | `--no-chemistry-aware` | disable the chemistry-aware fitness penalty (atom-radii / electronegativity / stereo consistency) |
 | `--timeout-ms N` | per-call solver timeout (default 2000) |
+| `--canonical` | sort components within each role and number new maps in canonical reactant order; symmetry can leave several equivalent correspondences |
 | `--keep-mapping` | use the input `:n` atom-map numbers as-is — render/report a curated or externally-supplied mapping **without re-solving** |
 
 #### Publication-quality mapped-reaction figure (`--format svg`)

@@ -199,6 +199,32 @@ test('E3 meso pentitol: two specified centres R,S; unspecified centre gets no sp
             'R,S', 'two specified centres R,S; no spurious central label');
     });
 
+test('F1 Rule 3 shares scores across centres and passes but observes later E/Z edits', function () {
+    var mol = SmilesParser.parse('C[C@H](O)[C@H](C=CCl)C=CCl');
+    var centre = mol.atoms.filter(function (a) { return a.chirality; })[1];
+    var alkenes = mol.bonds.filter(function (b) { return b.type === Molecule.BOND_DOUBLE; });
+    var stereo = 'EZ', reads = 0;
+    alkenes.forEach(function (bond, i) {
+        Object.defineProperty(bond, 'cipLabel', {
+            get: function () { reads++; return stereo[i]; }
+        });
+    });
+
+    CIPStereo.assignRS(mol);
+    var first = centre.cipLabel;
+    assert.ok(first === 'R' || first === 'S');
+    // Each alkene end needs at most two label checks (Z then E).
+    assert.ok(reads <= 8, 'repeated Rule 3 scoring: ' + reads + ' label reads');
+
+    stereo = 'ZE';
+    CIPStereo.assignRS(mol);
+    assert.strictEqual(centre.cipLabel, first === 'R' ? 'S' : 'R');
+    stereo = 'EE';
+    CIPStereo.assignRS(mol);
+    assert.strictEqual(centre.cipLabel, '');
+    assert.strictEqual(centre.cipUndetermined, true);
+});
+
 module.exports = runner.summary;
 if (require.main === module) {
     var s = runner.summary();

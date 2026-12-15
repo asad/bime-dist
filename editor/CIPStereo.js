@@ -379,13 +379,18 @@
      * Walk a digraph tree and set seqCisTransScore on each non-phantom node
      * based on whether its atom participates in a stereogenic double bond.
      */
-    function _decorateRule3(mol, node) {
+    function _decorateRule3(mol, node, rule3Scores) {
         if (!node) return;
         if (!node.phantom && node.atomId >= 0) {
-            node.seqCisTransScore = _seqCisTransScore(mol, node.atomId, -1);
+            var score = rule3Scores.get(node.atomId);
+            if (score === undefined) {
+                score = _seqCisTransScore(mol, node.atomId, -1);
+                rule3Scores.set(node.atomId, score);
+            }
+            node.seqCisTransScore = score;
         }
         for (var i = 0; i < node.children.length; i++) {
-            _decorateRule3(mol, node.children[i]);
+            _decorateRule3(mol, node.children[i], rule3Scores);
         }
     }
 
@@ -896,6 +901,10 @@
      * scores before comparison.
      */
     function cipPriorities(mol, centerAtomId, chiralityMap, info) {
+        return _cipPriorities(mol, centerAtomId, chiralityMap, info, chiralityMap && new Map());
+    }
+
+    function _cipPriorities(mol, centerAtomId, chiralityMap, info, rule3Scores) {
         var neighbors = mol.getNeighbors(centerAtomId);
         var hCount = mol.calcHydrogens(centerAtomId);
 
@@ -903,7 +912,7 @@
         for (var i = 0; i < neighbors.length; i++) {
             var tree = buildDigraph(mol, neighbors[i], centerAtomId);
             if (chiralityMap) {
-                _decorateRule3(mol, tree);
+                _decorateRule3(mol, tree, rule3Scores);
                 _decorateRule4a(tree, chiralityMap);
             }
             entries.push({ neighborId: neighbors[i], tree: tree });
@@ -1045,6 +1054,9 @@
         if (!hasAnyChiral) return;
 
         // Passes 2.. — feed back labels; run aux (Rules 4b/5) for tied centres.
+        // Rule 3 depends on geometry and bond labels, not the changing atom
+        // descriptors. Reuse each atom's score only within this assignment.
+        var rule3Scores = new Map();
         var prevSig = null;
         for (var pass = 0; pass < mol.atoms.length + 4; pass++) {
             var chiralityMap = {};
@@ -1058,7 +1070,7 @@
             var sig = sigParts.join(',');
             if (sig === prevSig) break; // fixpoint reached
             prevSig = sig;
-            _assignRSPass(mol, chiralityMap);
+            _assignRSPass(mol, chiralityMap, rule3Scores);
         }
     }
 
@@ -1067,7 +1079,7 @@
      * When chiralityMap is provided, digraph trees are decorated with
      * Rule 3 and Rule 4a scores for tiebreaking.
      */
-    function _assignRSPass(mol, chiralityMap) {
+    function _assignRSPass(mol, chiralityMap, rule3Scores) {
         for (var i = 0; i < mol.atoms.length; i++) {
             var atom = mol.atoms[i];
             atom.cipLabel = '';
@@ -1082,7 +1094,7 @@
             if (totalSubstituents !== 4) continue;
 
             var info = { pseudoAsym: false };
-            var priorities = cipPriorities(mol, atom.id, chiralityMap, info);
+            var priorities = _cipPriorities(mol, atom.id, chiralityMap, info, rule3Scores);
             if (!priorities) {
                 // A specified tetrahedral stereocentre whose ligand priorities
                 // cannot be fully resolved — constitutional symmetry or an
@@ -1337,6 +1349,7 @@
         for (var i = 0; i < bonds.length; i++) {
             var b = bonds[i];
             if (b.otherAtom(center) === dbPartner) { continue; } // skip the C=C itself
+            if (b.stereoKind === 'wedge') { continue; }           // a wedge marks a tetrahedral centre
             if (b.stereo === 1 || b.stereo === 6) {
                 var side = (b.stereo === 1 ? 1 : -1) * (b.atom1 === center ? 1 : -1);
                 return { sub: b.otherAtom(center), side: side };

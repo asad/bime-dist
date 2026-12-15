@@ -251,6 +251,24 @@
                 continue;
             }
 
+            // Unbracketed wildcards: * (any atom), a (any aromatic atom),
+            // A (any aliphatic atom); read as their bracketed forms.
+            if (c === '*' || c === 'a' || c === 'A') {
+                var wild = parseBracketAtom(c, errors);
+                next();
+                var watom = mol.addAtom(wild._symbol || '*', 0, 0);
+                watom.queryConstraints = wild.constraints;
+                watom.aromatic = wild._aromatic || false;
+                watom.isQuery = true;
+                if (currentAtom !== null) {
+                    var wbond = mol.addBond(currentAtom, watom.id, Molecule.BOND_SINGLE);
+                    if (wbond) wbond.queryType = pendingBondType || 'default';
+                }
+                currentAtom = watom.id;
+                pendingBondType = null;
+                continue;
+            }
+
             // Organic/aromatic atom (unbracketed)
             if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
                 var sym = null;

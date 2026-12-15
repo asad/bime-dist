@@ -13,8 +13,7 @@ This guide takes three audiences from cold start to confident use:
 - **Professionals** — cheminformatics / computational-biology engineers
   embedding BIME or scripting it for batch jobs.
 
-Throughout the guide, every command is copy-pasteable. Every CLI example
-has been validated against the v3.0.3 sweep.
+Run `bime version` to check the installed command-line version.
 
 ---
 
@@ -87,10 +86,10 @@ shasum -a 256 -c MANIFEST.sha256
 
 ```bash
 ./bin/bime version
-# bime 3.0.3
-# RDT.version         3.0.3
-# AtomTrace.version   3.0.3
-# ToolbarPrefs.version 3.0.3
+# bime 3.0.4
+# RDT.version         3.0.4
+# AtomTrace.version   3.0.4
+# ToolbarPrefs.version 3.0.4
 ```
 
 All four lines report the current BIME release and move in lockstep on

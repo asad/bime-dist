@@ -158,7 +158,11 @@
         // or atom clashes). This keeps the conservative default path for
         // ordinary structures while rescuing hard multi-ring/branched
         // molecules without requiring callers to opt into useSDG globally.
-        adaptiveSDGRescue: true
+        adaptiveSDGRescue: true,
+        // Last step: flip side groups and swap branches where that removes a
+        // drawing fault (crossing, atom on a bond, stacked atoms, side chain
+        // inside a ring, overlapping labels) without adding any.
+        repairFaults: true
     };
 
     /**
@@ -174,11 +178,16 @@
             mol.atoms[ri].y = 0;
         }
 
+        // A component walk follows bonds, whereas import visits atoms in
+        // input order. Use the same order for resolving layout ties.
         var components = mol.getComponents();
+        var index = new Map();
+        mol.atoms.forEach(function(atom, i) { index.set(atom.id, i); });
         var offsetX = 0;
 
         for (var ci = 0; ci < components.length; ci++) {
             var compAtomIds = components[ci];
+            compAtomIds.sort(function(a, b) { return index.get(a) - index.get(b); });
             var compAtoms   = compAtomIds.map(function (id) { return mol.getAtom(id); });
 
             layoutComponent(mol, compAtomIds);
@@ -226,7 +235,7 @@
     // Core layout for one connected component
     // =====================================================================
 
-    function layoutComponent(mol, atomIds) {
+    function layoutComponent(mol, atomIds, skipConventions) {
         if (atomIds.length === 0) return;
         if (atomIds.length === 1) {
             var a = mol.getAtom(atomIds[0]);
@@ -375,7 +384,7 @@
         //   generic pipeline. They produce textbook geometry: uniform bond
         //   lengths, hexagons with horizontal bonds, radial substituents,
         //   horizontal fused axes, smoothed sp2/sp3 angles.
-        if (Layout.options && Layout.options.enforceConventions) {
+        if (!skipConventions && Layout.options && Layout.options.enforceConventions) {
             // Sanity gate: skip post-passes if base layout produced
             // non-finite or absurdly large coords (1000 * BOND_LENGTH).
             // Running gentle relaxation on those would not converge and
@@ -981,12 +990,6 @@
                 }
             } catch (e1) { /* keep layout if EZ correction fails */ }
             try {
-                if (sdg16 && sdg16.NonplanarBonds &&
-                    Layout.options.assignWedgeDash !== false) {
-                    sdg16.NonplanarBonds.assign(mol);
-                }
-            } catch (e2) { /* keep layout if wedge/dash assign fails */ }
-            try {
                 if (sdg16 && sdg16.LayoutRefiner) {
                     sdg16.LayoutRefiner.refine(mol, rings, {
                         alignToLongestAxis: Layout.options.alignToLongestAxis !== false,
@@ -1022,10 +1025,1114 @@
             try {
                 if (Layout.options.linearizeMacroChain !== false &&
                     ringSystems && ringSystems.length >= 2) {
-                    linearizeMacroChain(mol, atomIds, rings, ringSystems, ringAtomSet);
+                    var chainAligned = linearizeMacroChain(mol, atomIds, rings, ringSystems, ringAtomSet);
                 }
             } catch (e5) { /* keep layout if linearisation fails */ }
+            // 16g. A double bond whose / \ marks fix E/Z is drawn showing it.
+            try { showMarkedDoubleBonds(mol); } catch (e6) { /* keep layout */ }
+            // 16h. Repair the faults a reader would see, keeping only moves
+            // that make the drawing better and none worse.
+            if (Layout.options.repairFaults !== false && sdg16 && sdg16.LayoutQuality) {
+                try {
+                    var faults = repairDrawingFaults(mol, atomIds, rings);
+                    // Conventions can fold a crowded linker back through a ring.
+                    // Try the unpolished placement once for isolated rings;
+                    // fused and bridged systems need their template angles.
+                    if (!skipConventions && Layout.options.enforceConventions && faults &&
+                        faults.crossings && faults.atomInRing && ringSystems.length > 1 &&
+                        mol.atoms.length <= 100 && ringSystems.every(function(system) {
+                            return system.length === 1;
+                        })) {
+                        var candidate = mol.clone({ preserveIds: true });
+                        atomIds.forEach(function(id) {
+                            var atom = candidate.getAtom(id);
+                            atom.x = atom.y = 0;
+                        });
+                        layoutComponent(candidate, atomIds, true);
+                        var quality = sdg16.LayoutQuality;
+                        var alternative = quality.faults(candidate, atomIds, { involved: true });
+                        if (alternative.total < faults.total &&
+                            quality.FAULT_KEYS.every(function(k) { return alternative[k] <= faults[k]; }) &&
+                            sameMarkedSides(candidate, markedDoubleBondSides(mol))) {
+                            restoreAtomPositions(mol, snapshotAtomPositions(candidate, atomIds));
+                            faults = alternative;
+                        }
+                    }
+                    var compactCage = rings.length === 2 && rings[0].length === 5 && rings[1].length === 5 &&
+                        sharedAtoms(rings[0], rings[1]).length === 3;
+                    var folded = !skipConventions && rings.length && atomIds.length <= 128 &&
+                        collapsedCorners(mol, atomIds, ringAtomSet);
+                    if (!skipConventions && (compactCage || folded || (faults && faults.total)) && sdg16.OverlapResolver) {
+                        if (!faults) faults = sdg16.LayoutQuality.faults(mol, atomIds, { involved: true });
+                        faults = reconnectFragments(mol, atomIds, rings, faults, folded);
+                        // Relaxation can flatten a terminal polygon without
+                        // changing any of the collision counts.
+                        if (atomIds.length <= 128 && collapsedCorners(mol, atomIds, ringAtomSet)) {
+                            faults = repairDrawingFaults(mol, atomIds, rings, ringAtomSet, faults);
+                        }
+                    }
+                    if (!skipConventions && atomIds.length <= 128 && rings.length > 1) {
+                        alignRingCarbonyls(mol, atomIds, ringAtomSet, faults);
+                    }
+                } catch (e7) { /* keep layout */ }
+            }
+            // Reconnecting fragments can turn the long axis vertical again.
+            if (chainAligned) orientChainHorizontally(mol, atomIds);
+            // 16b, last: wedges are chosen for the final coordinates. Ring
+            // flips above can mirror a centre, which turns a wedge chosen
+            // earlier into the opposite configuration.
+            try {
+                if (sdg16 && sdg16.NonplanarBonds &&
+                    Layout.options.assignWedgeDash !== false) {
+                    sdg16.NonplanarBonds.assign(mol);
+                }
+            } catch (e2) { /* keep layout if wedge/dash assign fails */ }
         }
+    }
+
+    // Drawing-fault repair. SDG.LayoutQuality.faults counts what a reader
+    // sees as wrong in a finished drawing, class by class. Each side group
+    // that takes part in a fault is offered rigid moves that keep every bond
+    // length. A move stays only when no fault class grows,
+    // the total falls and no double bond with marked E/Z changes side, so no
+    // fault count can rise. The moves come in a fixed order under a fixed
+    // budget: the result is bounded and deterministic.
+    function repairDrawingFaults(mol, atomIds, rings, ringAtoms, finalCheck) {
+        var LQ = global.SDG && global.SDG.LayoutQuality;
+        if (!LQ || !LQ.faults || atomIds.length < 4) return 0;
+        // Each evaluation compares bond pairs (quadratic in size), so past
+        // 1,000 atoms the number of evaluations shrinks with the square of
+        // the atom count; a molecule too large for a few is left as drawn.
+        var n = atomIds.length;
+        var budget = Math.min(300, Math.floor(30000 / n), Math.floor(3e7 / (n * n)));
+        if (budget < 4) return 0;
+        var opts = { involved: true };
+        var cur = finalCheck || LQ.faults(mol, atomIds, opts);
+        if (!cur.total && !finalCheck) return 0;
+        var KEYS = LQ.FAULT_KEYS;
+        var inComp = {};
+        atomIds.forEach(function (id) { inComp[id] = true; });
+        var acyclic = LQ.acyclicBonds(mol, atomIds);
+        var isAcyclic = {};
+        acyclic.forEach(function (b) { isAcyclic[b[0] + ':' + b[1]] = isAcyclic[b[1] + ':' + b[0]] = true; });
+        var markedEZ = markedDoubleBondSides(mol);
+        var evals = 0, kept = 0;
+
+        function side(start, block) {
+            var seen = {}; seen[block] = seen[start] = true;
+            var queue = [start], head = 0;
+            while (head < queue.length) {
+                var nb = mol.getNeighbors(queue[head++]);
+                for (var i = 0; i < nb.length; i++) {
+                    if (!seen[nb[i]] && inComp[nb[i]]) { seen[nb[i]] = true; queue.push(nb[i]); }
+                }
+            }
+            return queue;
+        }
+        function touches(ids) {
+            for (var i = 0; i < ids.length; i++) if (cur.involved[ids[i]]) return true;
+            return false;
+        }
+        function attempt(ids, move, straighten) {
+            var snap = ids.map(function (id) { var a = mol.getAtom(id); return [a, a.x, a.y]; });
+            evals++;
+            var f = null, ok = false;
+            try {
+                move();
+                f = LQ.faults(mol, atomIds, opts);
+                ok = (f.total < cur.total || (straighten && f.total === cur.total &&
+                    collapsedCorners(mol, ids, ringAtoms) < straighten)) && sameMarkedSides(mol, markedEZ);
+            } catch (e) { ok = false; }
+            for (var k = 0; k < KEYS.length && ok; k++) if (f[KEYS[k]] > cur[KEYS[k]]) ok = false;
+            if (ok) { cur = f; kept++; return true; }
+            snap.forEach(function (r) { r[0].x = r[1]; r[0].y = r[2]; });
+            return false;
+        }
+        function reflect(ids, A, B) {
+            var dx = B.x - A.x, dy = B.y - A.y, l2 = dx * dx + dy * dy;
+            if (l2 < EPSILON) return;
+            ids.forEach(function (id) {
+                var p = mol.getAtom(id);
+                var t = ((p.x - A.x) * dx + (p.y - A.y) * dy) / l2;
+                var fx = A.x + t * dx, fy = A.y + t * dy;
+                p.x = 2 * fx - p.x; p.y = 2 * fy - p.y;
+            });
+        }
+        function rotate(ids, c, ang) {
+            var cs = Math.cos(ang), sn = Math.sin(ang), cx = c.x, cy = c.y;
+            ids.forEach(function (id) {
+                var p = mol.getAtom(id), x = p.x - cx, y = p.y - cy;
+                p.x = cx + x * cs - y * sn; p.y = cy + x * sn + y * cs;
+            });
+        }
+
+        // Equal edge lengths do not rule out a folded polygon. Rebuild a
+        // terminal ring about its only attachment without moving the linker.
+        function straightenTerminalRing(ids) {
+            if (ids.length > 7) return;
+            var corners = finalCheck && collapsedCorners(mol, ids, ringAtoms);
+            if (finalCheck ? !corners : !touches(ids)) return;
+            var joint = -1, anchor;
+            for (var i = 0; i < ids.length; i++) {
+                var neighbours = mol.getNeighbors(ids[i]);
+                if (neighbours.length === 2) continue;
+                if (joint !== -1 || neighbours.length !== 3) return;
+                joint = i;
+                for (var j = 0; j < neighbours.length; j++) {
+                    if (isAcyclic[ids[i] + ':' + neighbours[j]]) anchor = mol.getAtom(neighbours[j]);
+                }
+            }
+            if (!anchor) return;
+            var pivot = mol.getAtom(ids[joint]);
+            var angle = Math.atan2(anchor.y - pivot.y, anchor.x - pivot.x);
+            var step = TWO_PI / ids.length;
+            var radius = BOND_LENGTH / (2 * Math.sin(step / 2));
+            var x = pivot.x - radius * Math.cos(angle), y = pivot.y - radius * Math.sin(angle);
+            function rebuild() {
+                ids.forEach(function(id, index) {
+                    if (index === joint) return;
+                    var atom = mol.getAtom(id), theta = angle + step * (index - joint);
+                    atom.x = x + radius * Math.cos(theta);
+                    atom.y = y + radius * Math.sin(theta);
+                });
+            }
+            if (attempt(ids, rebuild, corners) || !corners) return;
+            // A neighbouring group may block the exact bisector.
+            for (var t = -1; t <= 1 && evals < budget; t += 2) {
+                angle += t < 0 ? -Math.PI / 6 : Math.PI / 3;
+                x = pivot.x - radius * Math.cos(angle);
+                y = pivot.y - radius * Math.sin(angle);
+                if (attempt(ids, rebuild, corners)) return;
+            }
+        }
+
+        if (finalCheck) {
+            rings.forEach(straightenTerminalRing);
+            return cur;
+        }
+        for (var pass = 0; pass < 3 && cur.total > 0 && evals < budget; pass++) {
+            var keptBefore = kept;
+            for (var ri = 0; ri < rings.length && cur.total > 0 && evals < budget; ri++) {
+                straightenTerminalRing(rings[ri]);
+            }
+            // Flip a side group across the bond that holds it.
+            for (var i = 0; i < acyclic.length && cur.total > 0 && evals < budget; i++) {
+                var u = acyclic[i][0], v = acyclic[i][1];
+                var moving = side(v, u);
+                if (moving.length * 2 > atomIds.length) moving = side(u, v);
+                if (moving.length < 2 || !touches(moving)) continue;
+                var A = mol.getAtom(u), B = mol.getAtom(v);
+                attempt(moving, function () { reflect(moving, A, B); });
+            }
+            // Swap two branches on one atom.
+            for (var ci = 0; ci < atomIds.length && cur.total > 0 && evals < budget; ci++) {
+                var cId = atomIds[ci], centre = mol.getAtom(cId);
+                var nbrs = mol.getNeighbors(cId).filter(function (n) { return inComp[n]; });
+                if (nbrs.length < 3) continue;
+                var branches = nbrs.filter(function (n) { return isAcyclic[cId + ':' + n]; })
+                    .map(function (n) { return { root: n, ids: side(n, cId) }; });
+                for (var p = 0; p < branches.length && evals < budget; p++) {
+                    for (var q = p + 1; q < branches.length && evals < budget; q++) {
+                        var bp = branches[p], bq = branches[q];
+                        if (!touches(bp.ids) && !touches(bq.ids)) continue;
+                        var rp = mol.getAtom(bp.root), rq = mol.getAtom(bq.root);
+                        var turn = Math.atan2(rq.y - centre.y, rq.x - centre.x) -
+                                   Math.atan2(rp.y - centre.y, rp.x - centre.x);
+                        attempt(bp.ids.concat(bq.ids), function () {
+                            rotate(bp.ids, centre, turn);
+                            rotate(bq.ids, centre, -turn);
+                        });
+                    }
+                }
+            }
+            // A linker can enter a ring from the inside. Turn the whole
+            // branch, including any further rings, about its attachment.
+            for (var j = 0; j < atomIds.length && cur.total > 0 && evals < budget; j++) {
+                var pivot = mol.getAtom(atomIds[j]);
+                var adjacent = mol.getNeighbors(pivot.id);
+                if (adjacent.length !== 3 && adjacent.length !== 4) continue;
+                var ring = [], roots = [];
+                adjacent.forEach(function(id) {
+                    if (isAcyclic[pivot.id + ':' + id]) roots.push(id);
+                    else ring.push(id);
+                });
+                if (ring.length !== 2 || !touches(adjacent.concat(pivot.id))) continue;
+                var r1 = mol.getAtom(ring[0]), r2 = mol.getAtom(ring[1]);
+                var outward = Math.atan2(2 * pivot.y - r1.y - r2.y, 2 * pivot.x - r1.x - r2.x);
+                for (var k = 0; k < roots.length && evals < budget; k++) {
+                    var root = mol.getAtom(roots[k]);
+                    if (mol.getBondBetween(pivot.id, root.id).type !== 1) continue;
+                    var angle = Math.atan2(root.y - pivot.y, root.x - pivot.x);
+                    var fan = roots.length === 2 ? Math.PI / 4 : 0;
+                    var group = side(root.id, pivot.id);
+                    var turnBy = outward - angle - fan;
+                    if (Math.cos(turnBy) < 0.99 &&
+                        attempt(group, function () { rotate(group, pivot, turnBy); })) continue;
+                    if (fan && evals < budget) {
+                        attempt(group, function () { rotate(group, pivot, turnBy + 2 * fan); });
+                    }
+                }
+            }
+            if (kept === keptBefore) break;
+        }
+        return cur;
+    }
+
+    /** Keep a carbonyl clear of both ring bonds after moving the scaffold. */
+    function alignRingCarbonyls(mol, ids, ringAtoms, current) {
+        var quality = global.SDG.LayoutQuality;
+        ids.forEach(function(id) {
+            var oxygen = mol.getAtom(id);
+            if (oxygen.symbol !== 'O') return;
+            var ends = mol.getNeighbors(id);
+            if (ends.length !== 1 || !ringAtoms[ends[0]] || mol.getBondBetween(id, ends[0]).type !== 2) return;
+            var centre = mol.getAtom(ends[0]);
+            if (centre.symbol !== 'C') return;
+            var neighbours = mol.getNeighbors(centre.id).filter(function(n) { return ringAtoms[n]; });
+            if (neighbours.length !== 2) return;
+            var angle = outerBisector(centre, neighbours.map(function(n) { return mol.getAtom(n); }));
+            var x = oxygen.x, y = oxygen.y;
+            if (Math.cos(angle - Math.atan2(y - centre.y, x - centre.x)) > 0.96) return;
+            oxygen.x = centre.x + BOND_LENGTH * Math.cos(angle);
+            oxygen.y = centre.y + BOND_LENGTH * Math.sin(angle);
+            var next = quality.faults(mol, ids);
+            if (quality.FAULT_KEYS.every(function(k) { return next[k] <= (current ? current[k] : 0); })) {
+                current = next;
+            } else {
+                oxygen.x = x;
+                oxygen.y = y;
+            }
+        });
+    }
+
+    /** Count hidden chain vertices and folded aromatic rings, not linear sp carbons. */
+    function collapsedCorners(mol, ids, ringAtoms) {
+        var count = 0;
+        for (var i = 0; i < ids.length; i++) {
+            var id = ids[i], a = mol.getAtom(id);
+            if (a.symbol !== 'C' || (ringAtoms[id] && !a.aromatic)) continue;
+            var ends = mol.getNeighbors(id);
+            if (ends.length !== 2 || (!a.aromatic && mol.bondOrderSum(id) >= 4)) continue;
+            var p = mol.getAtom(ends[0]), q = mol.getAtom(ends[1]);
+            var ux = p.x - a.x, uy = p.y - a.y, vx = q.x - a.x, vy = q.y - a.y;
+            var cos = (ux * vx + uy * vy) / Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
+            if (a.aromatic ? (cos < -0.8 || cos > 0) : (cos < -0.94 || cos > 0.35)) count++;
+        }
+        return count;
+    }
+
+    /**
+     * A chain threaded through a ring cannot always be freed by a single
+     * bond flip. Contract each ring system into a rigid block and grow the
+     * resulting tree from the largest block, using the free sector at each
+     * attachment on both ends of a linker.
+     */
+    function reconnectFragments(mol, atomIds, rings, faults, folded) {
+        if (atomIds.length > 128) return faults;
+        var quality = global.SDG.LayoutQuality, blocks = [], owner = {}, ringAtoms = {};
+        function addBlock(ids, system) {
+            var block = { ids: ids, system: system, links: [] };
+            blocks.push(block);
+            ids.forEach(function(id) { owner[id] = block; });
+        }
+        var rank = 1 - atomIds.length;
+        atomIds.forEach(function(id) { rank += mol.getNeighbors(id).length / 2; });
+        if (rings.length < rank) {
+            var cycles = rings.concat(faults.cycles || []).sort(function(a, b) { return a.length - b.length; });
+            rings = selectIndependentRings(mol, cycles, atomIds, rank);
+        }
+        buildRingSystems(rings).forEach(function(system) {
+            var ids = collectSystemAtoms(rings, system);
+            ids.forEach(function(id) { ringAtoms[id] = true; });
+            addBlock(ids, system);
+        });
+        atomIds.forEach(function(id) { if (!owner[id]) addBlock([id], null); });
+        var edges = 0;
+        atomIds.forEach(function(id) {
+            mol.getNeighbors(id).forEach(function(other) {
+                if (!owner[other] || owner[id] === owner[other]) return;
+                owner[id].links.push({ from: id, to: other, target: owner[other] });
+                edges++;
+            });
+        });
+        // A cycle not covered by the ring basis is not a rotatable chain.
+        if (edges !== 2 * (blocks.length - 1)) return faults;
+        var root = blocks.reduce(function(a, b) {
+            return a.ids.length >= b.ids.length ? a : b;
+        });
+        var order = [root];
+        for (var i = 0; i < order.length; i++) {
+            var block = order[i];
+            block.links.forEach(function(link) {
+                if (link.target === block.parent) {
+                    block.entry = link;
+                } else if (link.target !== root && !link.target.parent) {
+                    link.target.parent = block;
+                    link.target.incoming = link;
+                    order.push(link.target);
+                }
+            });
+        }
+        if (order.length !== blocks.length) return faults;
+        // Put the longest continuation opposite the incoming chain on a
+        // four-way junction, leaving the two side groups on either side.
+        for (var idx = order.length - 1; idx >= 0; idx--) {
+            var branch = order[idx];
+            branch.weight = branch.ids.length;
+            branch.links.forEach(function(link) {
+                if (link !== branch.entry) branch.weight += link.target.weight;
+            });
+            if (!branch.system && branch.entry && branch.links.length === 4) {
+                var tails = branch.links.filter(function(link) { return link !== branch.entry; });
+                tails.sort(function(a, b) { return b.target.weight - a.target.weight; });
+                branch.links = [branch.entry, tails[1], tails[0], tails[2]];
+            }
+        }
+        var saved = snapshotAtomPositions(mol, atomIds), marked = markedDoubleBondSides(mol);
+        // A folded macrocycle can already contradict its directional bonds.
+        // A new projection must honour the notation, not that initial fold.
+        marked.forEach(function(r) {
+            var relation = global.Molecule.markedRelation(mol, r.db, r.s1, r.s2);
+            if (relation) {
+                r.same = relation === 'cis';
+                r.checkDrawing = true;
+            }
+        });
+        var wrongStereo = !sameMarkedSides(mol, marked);
+        var best = saved, bestFaults = faults;
+        try {
+            var points = {};
+            function prepare(unit, frame) {
+                if (unit.system && !frame) {
+                    var cage = norbornaneRingMap(mol, unit.ids, unit.system, rings);
+                    if (cage && global.Templates && global.Templates.norbornane) {
+                        global.Templates.norbornane().atoms.forEach(function(p, i) {
+                            var atom = mol.getAtom(cage[i]);
+                            atom.x = p.x;
+                            atom.y = p.y;
+                        });
+                        unit.projected = true;
+                    } else if (fitFusedBridge(mol, unit.ids) || fitLactoneCage(mol, unit.ids) ||
+                               fitIboga(mol, unit.ids) || fitTaxane(mol, unit.ids) ||
+                               projectBridges(mol, unit.ids, unit.system.length)) {
+                        unit.projected = true;
+                    } else {
+                        layoutRingSystem(mol, rings, unit.system, {}, ringAtoms, true);
+                    }
+                }
+                unit.ids.forEach(function(id) {
+                    var a = mol.getAtom(id);
+                    points[id] = { x: a.x, y: a.y };
+                    var links = unit.links.filter(function(link) { return link.from === id; });
+                    if (!links.length) return;
+                    var start = 0, step = TWO_PI / links.length;
+                    if (unit.system) {
+                        var angles = mol.getNeighbors(id).filter(function(n) { return owner[n] === unit; })
+                            .map(function(n) {
+                                var p = mol.getAtom(n);
+                                return Math.atan2(p.y - a.y, p.x - a.x);
+                            }).sort(function(x, y) { return x - y; });
+                        var gap = 0, bestSector = -Infinity;
+                        for (var j = 0; j < angles.length; j++) {
+                            var end = j + 1 < angles.length ? angles[j+1] : angles[0] + TWO_PI;
+                            var width = end - angles[j], score = width;
+                            if (unit.arc && unit.arc.has(id) && angles.length === 2) {
+                                score = Math.cos(angles[j] + width / 2 - unit.arc.get(id));
+                            }
+                            // At a fusion the three angles can be equal. Prefer
+                            // the one that does not point into either ring.
+                            if (angles.length > 2) {
+                                var mid = angles[j] + width / 2;
+                                var tx = a.x + BOND_LENGTH * Math.cos(mid), ty = a.y + BOND_LENGTH * Math.sin(mid);
+                                unit.ids.forEach(function(other) {
+                                    var p = mol.getAtom(other);
+                                    score -= 1 / (0.1 + distSq(tx, ty, p.x, p.y) / (BOND_LENGTH * BOND_LENGTH));
+                                });
+                            }
+                            if (score > bestSector) { bestSector = score; gap = width; start = angles[j]; }
+                        }
+                        step = gap / (links.length + 1);
+                        start += step;
+                    } else if (links.length === 2) {
+                        var orders = links.map(function(link) { return mol.getBondBetween(id, link.to).type; });
+                        if (orders.indexOf(3) === -1 && !(orders[0] === 2 && orders[1] === 2)) step = TWO_PI / 3;
+                    }
+                    links.forEach(function(link, index) { link.angle = start + index * step; });
+                });
+            }
+
+            function place(unit, x, y, angle, sign) {
+                var anchor = points[unit.entry ? unit.entry.from : unit.ids[0]];
+                var cos = Math.cos(angle), sin = Math.sin(angle);
+                unit.ids.forEach(function(id) {
+                    var a = mol.getAtom(id), dx = points[id].x - anchor.x, dy = (points[id].y - anchor.y) * sign;
+                    a.x = x + dx * cos - dy * sin;
+                    a.y = y + dx * sin + dy * cos;
+                });
+                unit.links.forEach(function(link) { link.heading = angle + link.angle * sign; });
+            }
+            // Compare both orientations before committing the next block.
+            // Reserve room for its next neighbours as well as its own atoms.
+            var occupied = [];
+            function crowding(unit) {
+                var cost = 0;
+                function check(x, y) {
+                    for (var k = 0; k < occupied.length; k++) {
+                        var dx = occupied[k].x - x, dy = occupied[k].y - y;
+                        var d = (dx * dx + dy * dy) / (BOND_LENGTH * BOND_LENGTH);
+                        if (d < 4) cost += (4 - d) / (0.05 + d);
+                    }
+                }
+                unit.ids.forEach(function(id) { var a = mol.getAtom(id); check(a.x, a.y); });
+                unit.links.forEach(function(link) {
+                    if (link === unit.entry) return;
+                    var a = mol.getAtom(link.from);
+                    var x = a.x + BOND_LENGTH * Math.cos(link.heading);
+                    var y = a.y + BOND_LENGTH * Math.sin(link.heading);
+                    check(x, y);
+                    // In the extended conformation send the longer tail
+                    // away from the root rather than curling back on it.
+                    if (extend && !unit.system && link.target.weight > 1) {
+                        cost -= 0.25 * Math.hypot(x, y) / BOND_LENGTH;
+                    }
+                });
+                return cost;
+            }
+            function consider() {
+                var f = quality.faults(mol, atomIds, { involved: true });
+                // Prefer an exact scaffold projection to a distorted bridge
+                // with the same number of crossings.
+                var better = (best === saved && root.projected && trial === 0 && f.total === faults.total) ||
+                    (best === saved && folded && f.total === faults.total &&
+                        collapsedCorners(mol, atomIds, ringAtoms) < folded) ||
+                    f.total < bestFaults.total || (best !== saved &&
+                    f.total === bestFaults.total && f.crossings < bestFaults.crossings);
+                // When correcting invalid stereo, allow substituents in the
+                // open centre of the macrocycle only on an otherwise clear drawing.
+                var openLoop = wrongStereo && root.arc && f.total === f.atomInRing && f.total < faults.total;
+                if (better && (openLoop || quality.FAULT_KEYS.every(function(k) { return f[k] <= faults[k]; })) &&
+                    sameMarkedSides(mol, marked)) {
+                    best = snapshotAtomPositions(mol, atomIds);
+                    bestFaults = f;
+                }
+            }
+            function relax() {
+                global.SDG.OverlapResolver.resolveOverlap(mol, atomIds, {
+                    stepSize: 0.22, minDist: BOND_LENGTH * 1.15, maxIters: 48
+                });
+                consider();
+            }
+            var frames = 0, loops = [];
+            order.forEach(function(unit) {
+                prepare(unit, false);
+                if (faults.total && unit.system && unit.system.length > 1) {
+                    if (unit.system.some(function(i) { return rings[i].length >= 12; })) loops.push(unit);
+                    unit.frames = ringPerimeters(mol, unit);
+                    frames = Math.max(frames, unit.frames.length);
+                }
+            });
+            var arcStart = 6 + frames * 2;
+            var trials = bestFaults.total ? arcStart + (loops.length ? 8 : 0) : (folded ? 2 : root.projected ? 1 : 0);
+            for (var trial = 0; trial < trials; trial++) {
+                var extend = trial === 4 || trial === 5;
+                if (trial >= arcStart && trial % 2 === 0) {
+                    loops.forEach(function(unit) {
+                        if (fitReturnArc(mol, rings, unit, ringAtoms, (trial - arcStart) / 2)) prepare(unit, true);
+                    });
+                } else if (trial >= 6 && trial % 2 === 0) {
+                    order.forEach(function(unit) {
+                        if (!unit.frames || !unit.frames.length) return;
+                        placeRingFrame(mol, unit, unit.frames[((trial - 6) / 2) % unit.frames.length]);
+                        prepare(unit, true);
+                    });
+                }
+                occupied.length = 0;
+                place(root, 0, 0, 0, 1);
+                for (var j = 0; j < order.length; j++) {
+                    var unit = order[j];
+                    if (unit !== root) {
+                        var link = unit.incoming, p = mol.getAtom(link.from), angle = link.heading;
+                        var sign = (j + trial) % 2 ? 1 : -1;
+                        if (extend && unit.parent.system && unit.system) {
+                            angle += sign * Math.PI / 6;
+                        }
+                        var x = p.x + BOND_LENGTH * Math.cos(angle), y = p.y + BOND_LENGTH * Math.sin(angle);
+                        var back = angle + Math.PI;
+                        place(unit, x, y, back - sign * unit.entry.angle, sign);
+                        if (unit.links.length > 1 || unit.system) {
+                            var cost = crowding(unit);
+                            place(unit, x, y, back + sign * unit.entry.angle, -sign);
+                            if (cost <= crowding(unit) + (trial === 2 || trial === 3 ? 1.2 : 0.001)) place(unit, x, y, back - sign * unit.entry.angle, sign);
+                        }
+                    }
+                    unit.ids.forEach(function(id) { occupied.push(mol.getAtom(id)); });
+                }
+                if (marked.length) showMarkedDoubleBonds(mol, owner);
+                consider();
+                if (!bestFaults.total && best !== saved) break;
+                relax();
+                if (!bestFaults.total && best !== saved) break;
+            }
+            if (bestFaults.total) { restoreAtomPositions(mol, saved); relax(); }
+            // A vertex can still be trapped on the wrong side of a nearby
+            // edge. Try the free directions at that vertex and let the
+            // neighbouring bonds settle. Limit quadratic relaxation work.
+            if (bestFaults.total) {
+                var budget = Math.min(32, Math.floor(60000 / (atomIds.length * atomIds.length)));
+                var suspects = atomIds.filter(function(id) { return bestFaults.involved[id]; });
+                for (var step = 0; step < 8 && bestFaults.total && budget; step++) {
+                    for (var v = 0; v < suspects.length && bestFaults.total && budget; v++) {
+                        restoreAtomPositions(mol, best);
+                        var a = mol.getAtom(suspects[v]);
+                        var turn = step * Math.PI * 0.75;
+                        a.x += BOND_LENGTH * Math.cos(turn);
+                        a.y += BOND_LENGTH * Math.sin(turn);
+                        relax();
+                        budget--;
+                    }
+                }
+            }
+        } finally {
+            restoreAtomPositions(mol, best);
+        }
+        // Interpolating between bridgeheads can hide a methylene on a
+        // straight stroke. Give it a corner on the less crowded side.
+        if (best !== saved) atomIds.forEach(function(id) {
+            if (!ringAtoms[id]) return;
+            var a = mol.getAtom(id), adjacent = mol.getNeighbors(id);
+            if (a.symbol !== 'C' || a.aromatic || adjacent.length !== 2 || mol.bondOrderSum(id) !== 2) return;
+            var p = mol.getAtom(adjacent[0]), q = mol.getAtom(adjacent[1]);
+            var dx = q.x - p.x, dy = q.y - p.y, length = Math.hypot(dx, dy);
+            var x = (p.x + q.x) / 2, y = (p.y + q.y) / 2;
+            if (!length || Math.abs((a.x - x) * dy - (a.y - y) * dx) > 0.12 * length * length) return;
+            var oldX = a.x, oldY = a.y, offset = 0.16;
+            function clearance(side) {
+                var sum = 0;
+                atomIds.forEach(function(other) {
+                    if (other === id) return;
+                    var b = mol.getAtom(other);
+                    sum += 1 / (1 + distSq(x - side * dy, y + side * dx, b.x, b.y));
+                });
+                return sum;
+            }
+            if (clearance(-offset) < clearance(offset)) offset = -offset;
+            for (var i = 0; i < 2; i++, offset = -offset) {
+                a.x = x - offset * dy;
+                a.y = y + offset * dx;
+                var f = quality.faults(mol, atomIds, { involved: true });
+                if (quality.FAULT_KEYS.every(function(k) { return f[k] <= bestFaults[k]; }) &&
+                    sameMarkedSides(mol, marked)) {
+                    bestFaults = f;
+                    return;
+                }
+            }
+            a.x = oldX;
+            a.y = oldY;
+        });
+        if (best !== saved && (!root.projected || atomIds.length > root.ids.length + 5) &&
+            Layout.options.alignToLongestAxis !== false && global.SDG.LayoutRefiner) {
+            var before = snapshotAtomPositions(mol, atomIds);
+            global.SDG.LayoutRefiner.alignToLongestAxis({ atoms: atomIds.map(function(id) { return mol.getAtom(id); }) });
+            var aligned = quality.faults(mol, atomIds, { involved: true });
+            if (quality.FAULT_KEYS.every(function(k) { return aligned[k] <= bestFaults[k]; })) return aligned;
+            restoreAtomPositions(mol, before);
+        }
+        return bestFaults;
+    }
+
+    /**
+     * Match the complete ring graph before applying a projection. Each walk
+     * visits the previous atom's neighbour unless a branch restarts it.
+     * Closures add the remaining edges; no other ring edges are allowed.
+     */
+    function matchCage(mol, ids, elements, branches, closures, options) {
+        var members = new Set(ids), order = [];
+        if (ids.length !== elements.length || members.size !== ids.length) return null;
+        function walk(i) {
+            if (i === elements.length) return true;
+            var parent = branches[i] === undefined ? i - 1 : branches[i];
+            var choices = i ? mol.getNeighbors(order[parent]) : ids;
+            if (i === options.outerArm) choices = choices.slice().sort(function(a, b) {
+                return mol.degree(b) - mol.degree(a);
+            });
+            return choices.some(function(id) {
+                if (!members.has(id) || order.indexOf(id) !== -1) return false;
+                var atom = mol.getAtom(id);
+                if ((atom.aromatic ? atom.symbol.toLowerCase() : atom.symbol) !== elements[i]) return false;
+                if (options.carbonyls && options.carbonyls.indexOf(i) >= 0 && !mol.getNeighbors(id).some(function(n) {
+                    return !members.has(n) && mol.getAtom(n).symbol === 'O' && mol.getBondBetween(id, n).type === 2;
+                })) return false;
+                for (var j = 0; j < i; j++) {
+                    var bond = mol.getBondBetween(id, order[j]);
+                    if (!!bond !== (j === parent || j === closures[i])) return false;
+                    if (!bond) continue;
+                    if (i === options.doubleAt && j === parent) {
+                        if (bond.type !== 2) return false;
+                    } else if (bond.type !== 1) {
+                        var aromatic = atom.aromatic && mol.getAtom(order[j]).aromatic;
+                        var allowed = options.unsaturated && options.unsaturated.indexOf(i) >= 0 && j === parent;
+                        if (bond.type !== 2 || !(aromatic || allowed)) return false;
+                    }
+                }
+                order.push(id);
+                if (walk(i + 1)) return true;
+                order.pop();
+                return false;
+            });
+        }
+        return walk(0) ? order : null;
+    }
+
+    function projectCage(mol, order, xy) {
+        order.forEach(function(id, i) {
+            var atom = mol.getAtom(id);
+            atom.x = xy[i][0] * BOND_LENGTH;
+            atom.y = xy[i][1] * BOND_LENGTH;
+        });
+        return true;
+    }
+
+    /** Align the aromatic and oxygen bridges of a fused amine cage. */
+    function fitFusedBridge(mol, ids) {
+        var extra = ids.length === 20;
+        if (!extra && ids.length !== 18) return false;
+        var order = matchCage(mol, ids, 'NCCCccccccOCCCCCCC' + (extra ? 'CC' : ''),
+            {18: 15}, {9: 4, 11: 3, 15: 3, 16: 0, 17: 5, 19: 12},
+            extra ? {outerArm: 13} : {unsaturated: [12, 13, 14, 15]});
+        if (!order) return false;
+
+        // The two hexagons meet a regular pentagon at 120 - 108 degrees.
+        // The bridge crosses the opposite edge at right angles, clear of N.
+        var tilt = Math.PI / 15;
+        var xy = [[0.29, -2.33], [-0.62, -2.18], [-0.62, -0.94], [0, 0], [-1, 0]];
+        for (var i = 0; i < 5; i++) {
+            var angle = tilt + (i - 2) * Math.PI / 3;
+            var x = Math.cos(tilt) + Math.cos(angle), y = Math.sin(tilt) + Math.sin(angle);
+            xy[5 + i] = [-1 - x, y];
+            xy[15 - i] = [x, y];
+        }
+        xy[10] = [-0.5, Math.sin(2 * Math.PI / 5) + Math.sin(Math.PI / 5)];
+        xy[16] = [-0.02, -1.54];
+        xy[17] = [-1.16, -1.54];
+        if (extra) {
+            xy[12] = [1.38, 1.40];
+            xy[13] = [2.27, 0.84];
+            xy[14] = [1.88, -0.33];
+            xy[15] = [0.79, -0.80];
+            xy[18] = [0.85, 0.02];
+            xy[19] = [1.43, 0.60];
+        }
+        return projectCage(mol, order, xy);
+    }
+
+    /** Fan the three lactones away from the central bridge. */
+    function fitLactoneCage(mol, ids) {
+        if (ids.length !== 19) return false;
+        var order = matchCage(mol, ids, 'CCOCCCOCCCCCCOCCOCC',
+            {5: 0, 8: 5, 10: 0, 13: 11, 16: 3}, {4: 0, 7: 1, 9: 4, 12: 1, 15: 12, 18: 4},
+            {carbonyls: [7, 14, 17]});
+        if (!order) return false;
+        return projectCage(mol, order, [
+            [ 0.00,  0.00], [-0.67, -0.76], [ 0.14, -0.94], [ 0.99, -0.04],
+            [ 0.65,  0.82], [-0.99,  0.34], [-1.96,  0.43], [-1.69, -0.51],
+            [-1.26,  1.26], [-0.34,  1.15], [ 1.04, -0.95], [ 0.52, -1.81],
+            [-0.48, -1.79], [ 0.89, -2.74], [ 0.33, -3.58], [-0.25, -2.77],
+            [ 1.87,  0.38], [ 2.56,  1.02], [ 1.66,  1.44]
+        ]);
+    }
+
+    /** Keep the indole regular and cross the two cage bonds at their midpoints. */
+    function fitIboga(mol, ids) {
+        if (ids.length !== 19) return false;
+        var order = matchCage(mol, ids, 'nccccccccCCCCCCNCCC',
+            {18: 15}, {6: 1, 8: 0, 14: 9, 17: 7, 18: 11}, {});
+        if (!order) return false;
+        var h = Math.sqrt(3) / 2;
+        var x = Math.cos(Math.PI / 10), y = 0.5 + Math.sin(Math.PI / 10);
+        var xy = [
+            [x, -y], [0, -0.5], [-h, -1], [-2*h, -0.5], [-2*h, 0.5], [-h, 1],
+            [0, 0.5], [x, y], [x + Math.sin(Math.PI / 5), 0],
+            [2.54, -0.06], [2.95, -0.89], [3.35, -0.06], [4.35, -0.16], [4.35, 0.84],
+            [3.35, 0.75], [2.99, 1.58], [2.15, 2.12], [1.22, 1.77], [2.54, 0.75]
+        ];
+        return projectCage(mol, order, xy);
+    }
+
+    /** Project the oxetane-fused taxane core independently of its side chains. */
+    function fitTaxane(mol, ids) {
+        if (ids.length !== 17) return false;
+        var order = matchCage(mol, ids, 'OCCCCCCCCCCCCCCCC',
+            {16: 13}, {3: 0, 7: 2, 15: 6, 16: 9}, {doubleAt: 13});
+        if (!order) return false;
+        // Leave the wider sector at the bridge facing the eight-membered
+        // ring so both methyls clear the perimeter and the outer branches.
+        var xy = [
+            [-4.35,  2.03], [-3.37,  2.38], [-3.02,  1.40], [-4.00,  1.05],
+            [-4.19,  0.02], [-3.39, -0.50], [-2.37, -0.20], [-2.10,  0.80],
+            [-1.20,  1.49], [-0.19,  1.00], [ 0.89,  1.12], [ 1.52,  0.21],
+            [ 1.06, -0.80], [ 0.00, -1.02], [-0.83, -1.58], [-1.85, -1.23],
+            [-0.24,  0.01]
+        ];
+        return projectCage(mol, order, xy);
+    }
+
+    /** Use a symmetric projection only when every bridge path matches. */
+    function projectBridges(mol, ids, rank) {
+        if (rank !== 3 || ids.length < 9 || ids.length > 10) return false;
+        var members = new Set(ids);
+        function neighbours(id) { return mol.getNeighbors(id).filter(function(n) { return members.has(n); }); }
+        function symbol(id) { return mol.getAtom(id).symbol; }
+        function point(id, x, y) {
+            var a = mol.getAtom(id);
+            a.x = x * BOND_LENGTH;
+            a.y = y * BOND_LENGTH;
+        }
+        var heads = ids.filter(function(id) { return neighbours(id).length === 3; });
+        if (heads.length !== 4) return false;
+        // Four junctions with one carbon between every pair. Project the
+        // least substituted junction inside the six-membered perimeter.
+        if (ids.length === 10 && global.Templates && global.Templates.adamantane &&
+            ids.every(function(id) { return symbol(id) === 'C'; })) {
+            heads.sort(function(a, b) { return mol.degree(a) - mol.degree(b); });
+            var links = {};
+            for (var i = 0; i < ids.length; i++) {
+                if (heads.indexOf(ids[i]) !== -1) continue;
+                var ends = neighbours(ids[i]);
+                var u = heads.indexOf(ends[0]), v = heads.indexOf(ends[1]);
+                if (ends.length !== 2 || u < 0 || v < 0 || links[u * 4 + v] !== undefined) return false;
+                links[u * 4 + v] = links[v * 4 + u] = ids[i];
+            }
+            var order = [links[7], heads[1], links[1], heads[0], links[3],
+                         heads[3], links[11], heads[2], links[6], links[2]];
+            global.Templates.adamantane().atoms.forEach(function(p, index) {
+                var atom = mol.getAtom(order[index]);
+                atom.x = p.x;
+                atom.y = p.y;
+            });
+            return true;
+        }
+        // A short nitrogen bridge opposite an epoxide. Keep the path with
+        // the ester outside, and leave space above N for its substituents.
+        var nitrogen = ids.filter(function(id) { return symbol(id) === 'N'; });
+        var oxygen = ids.filter(function(id) { return symbol(id) === 'O'; });
+        if (nitrogen.length !== 1 || oxygen.length !== 1) return false;
+        var endsN = neighbours(nitrogen[0]), endsO = neighbours(oxygen[0]);
+        if (endsN.length !== 2 || endsO.length !== 2 || !mol.getBondBetween(endsO[0], endsO[1]) ||
+            new Set(endsN.concat(endsO)).size !== 4 ||
+            !endsN.concat(endsO).every(function(id) { return heads.indexOf(id) !== -1; })) return false;
+        var paths = neighbours(endsN[0]).filter(function(n) { return n !== nitrogen[0]; }).map(function(n) {
+            var path = [endsN[0], n];
+            while (path.length <= ids.length && n !== endsN[1]) {
+                var next = neighbours(n).filter(function(id) { return id !== oxygen[0] && path.indexOf(id) < 0; });
+                if (next.length !== 1) return [];
+                n = next[0];
+                path.push(n);
+            }
+            return path;
+        }).sort(function(a, b) { return a.length - b.length; });
+        var outer = paths[0], inner = paths[1];
+        if (outer.length !== 4 || inner.length !== ids.length - 4 ||
+            !endsO.every(function(id) { return inner.indexOf(id) > 0; })) return false;
+        if (inner.length === 5 && endsO.indexOf(inner[1]) !== -1) { outer.reverse(); inner.reverse(); }
+        if (endsO.indexOf(inner[2]) < 0 || endsO.indexOf(inner[3]) < 0) return false;
+        point(outer[0], -1.12, 0);
+        point(outer[1], -0.60, 1.22);
+        point(outer[2], 0.60, 1.22);
+        point(outer[3], 1.12, 0);
+        point(nitrogen[0], 0, -0.82);
+        point(inner[1], -0.56, 0.51);
+        point(inner[2], -0.38, -0.20);
+        point(inner[3], 0.38, -0.20);
+        if (inner.length === 6) point(inner[4], 0.56, 0.51);
+        point(oxygen[0], 0, 0.46);
+        return true;
+    }
+
+    /** Draw a long return path around an intact fused core, not through it. */
+    function fitReturnArc(mol, rings, unit, ringAtoms, variant) {
+        var largest = unit.system.reduce(function(a, b) { return rings[a].length >= rings[b].length ? a : b; });
+        var loop = rings[largest], core = unit.system.filter(function(i) { return i !== largest; });
+        if (buildRingSystems(core.map(function(i) { return rings[i]; })).length !== 1) return false;
+        var placed = {};
+        layoutRingSystem(mol, rings, core, placed, ringAtoms, true);
+        var start = loop.findIndex(function(id, i) { return placed[id] && !placed[loop[(i+1) % loop.length]]; });
+        if (start < 0) return false;
+        var path = loop.slice(start).concat(loop.slice(0, start));
+        var n = path.findIndex(function(id, i) { return i > 0 && placed[id]; });
+        if (n < 8 || path.slice(n).some(function(id) { return !placed[id]; })) return false;
+        var a = mol.getAtom(path[0]), b = mol.getAtom(path[n]);
+        var dx = b.x - a.x, dy = b.y - a.y, chord = Math.hypot(dx, dy);
+        var radius = (chord + n * BOND_LENGTH * 0.95) / TWO_PI;
+        if (!chord || chord >= 2 * radius) return false;
+        var side = 0;
+        Object.keys(placed).forEach(function(id) {
+            var p = mol.getAtom(+id);
+            side += dx * (p.y - a.y) - dy * (p.x - a.x);
+        });
+        var sign = side < 0 ? 1 : -1;
+        if (variant & 1) sign = -sign;
+        unit.arc = new Map();
+        function drawArc(r) {
+            var height = sign * Math.sqrt(r * r - chord * chord / 4);
+            var cx = (a.x + b.x) / 2 - dy * height / chord;
+            var cy = (a.y + b.y) / 2 + dx * height / chord;
+            var angle = Math.atan2(a.y - cy, a.x - cx);
+            var step = -sign * (TWO_PI - 2 * Math.asin(chord / (2 * r))) / n;
+            var offset = (variant & 2 ? -0.20 : 0.20) * BOND_LENGTH;
+            for (var i = 1; i < n; i++) {
+                var atom = mol.getAtom(path[i]);
+                // A cis double bond interrupts the alternating turns of a zigzag.
+                if (i > 1) {
+                    var bond = mol.getBondBetween(path[i-1], path[i]);
+                    var forward = bond.atom1 === path[i-1];
+                    if (bond.type !== 2 || global.Molecule.markedRelation(mol, bond,
+                        forward ? path[i-2] : path[i+1], forward ? path[i+1] : path[i-2]) !== 'cis') {
+                        offset = -offset;
+                    }
+                }
+                unit.arc.set(path[i], angle + step * i);
+                atom.x = cx + (r + offset) * Math.cos(angle + step * i);
+                atom.y = cy + (r + offset) * Math.sin(angle + step * i);
+            }
+        }
+        drawArc(radius);
+        // Reserve space for branches on the core before attaching them.
+        // Widen only if a non-adjacent part of the loop crowds an attachment.
+        var crowded = unit.links.some(function(link) {
+            if (!placed[link.from] || link.from === path[0] || link.from === path[n]) return false;
+            var p = mol.getAtom(link.from);
+            for (var i = 2; i <= n - 2; i++) {
+                var q = mol.getAtom(path[i]);
+                if (distSq(p.x, p.y, q.x, q.y) < 2 * BOND_LENGTH * BOND_LENGTH) return true;
+            }
+            return false;
+        });
+        if (crowded) drawArc((chord + n * BOND_LENGTH * 1.04) / TWO_PI);
+        return true;
+    }
+
+    /** Prefer outside walks containing the sites that carry substituents. */
+    function ringPerimeters(mol, unit) {
+        var frames = [], members = new Set(unit.ids), visited = new Set(), path = [];
+        var start = unit.links.length ? unit.links[0].from : unit.ids[0];
+        var budget = 2000;
+        function walk(id) {
+            if (--budget < 0) return;
+            visited.add(id);
+            path.push(id);
+            mol.getNeighbors(id).forEach(function(next) {
+                if (next === start && path.length > 2 && path[1] < id) {
+                    var score = path.length;
+                    unit.links.forEach(function(link) { if (visited.has(link.from)) score += unit.ids.length; });
+                    frames.push({ path: path.slice(), score: score });
+                } else if (members.has(next) && !visited.has(next)) walk(next);
+            });
+            visited.delete(id);
+            path.pop();
+        }
+        walk(start);
+        return frames.sort(function(a, b) { return b.score - a.score; }).slice(0, 4);
+    }
+
+    /** Fix the outer polygon, then interpolate bridge atoms between their neighbours. */
+    function placeRingFrame(mol, unit, frame) {
+        var border = frame.path, outer = new Set(border), members = new Set(unit.ids);
+        var step = TWO_PI / border.length, radius = BOND_LENGTH / (2 * Math.sin(step / 2));
+        border.forEach(function(id, i) {
+            var p = mol.getAtom(id);
+            p.x = radius * Math.cos(step * i);
+            p.y = radius * Math.sin(step * i);
+        });
+        var inner = unit.ids.filter(function(id) { return !outer.has(id); }).map(function(id) {
+            var p = mol.getAtom(id);
+            p.x = p.y = 0;
+            var neighbours = mol.getNeighbors(id).filter(function(x) { return members.has(x); });
+            return { point: p, adjacent: neighbours.map(function(n) { return mol.getAtom(n); }) };
+        });
+        for (var pass = 0; pass < 24; pass++) {
+            inner.forEach(function(v) {
+                var x = 0, y = 0;
+                v.adjacent.forEach(function(a) { x += a.x; y += a.y; });
+                v.point.x = x / v.adjacent.length;
+                v.point.y = y / v.adjacent.length;
+            });
+        }
+        global.SDG.OverlapResolver.resolveOverlap(mol, unit.ids, {
+            stepSize: 0.22, minDist: 0.8 * BOND_LENGTH, maxIters: 60
+        });
+    }
+
+    // The cis/trans relation each double bond with marked E/Z is drawn with.
+    function markedDoubleBondSides(mol) {
+        var M = global.Molecule, out = [];
+        if (!M || !M.markedRelation) return out;
+        for (var i = 0; i < mol.bonds.length; i++) {
+            var db = mol.bonds[i];
+            if (db.type !== 2) continue;
+            var s1 = otherNeighbour(mol, db.atom1, db.atom2), s2 = otherNeighbour(mol, db.atom2, db.atom1);
+            if (s1 === null || s2 === null) continue;
+            if (!M.markedRelation(mol, db, s1, s2) && !db.cipLabel) continue;
+            out.push({ db: db, s1: s1, s2: s2,
+                       same: sideOf(mol, db, db.atom1, s1) === sideOf(mol, db, db.atom2, s2) });
+        }
+        return out;
+    }
+
+    function sameMarkedSides(mol, list) {
+        var ctx;
+        for (var i = 0; i < list.length; i++) {
+            var r = list[i];
+            if ((sideOf(mol, r.db, r.db.atom1, r.s1) === sideOf(mol, r.db, r.db.atom2, r.s2)) !== r.same) return false;
+            if (r.checkDrawing && global.Molecule.drawnDoubleBond(mol, r.db, ctx || (ctx = {})).straight) return false;
+        }
+        return true;
+    }
+
+    // A double bond whose / \ marks fix E/Z must be drawn so the drawing says
+    // the same: a molfile, and anyone reading the picture, has nothing else.
+    // The steps above can leave such a bond with a substituent on its axis,
+    // two substituents on one side, or a ring flip can put one on the wrong
+    // side. Such a bond is redrawn locally. It is not in a ring, so it splits
+    // the molecule in two; the smaller half is turned rigidly, first about
+    // the other end so the bond leaves it away from its substituents, then
+    // about its own end so its substituents sit at 120 degrees on the sides
+    // the marks give. Nothing inside either half changes shape.
+    function showMarkedDoubleBonds(mol, component) {
+        var M = global.Molecule;
+        if (!M || !M.drawnDoubleBond || !M.markedRelation) return 0;
+        var ctx = {}, redrawn = 0;
+        for (var i = 0; i < mol.bonds.length; i++) {
+            var db = mol.bonds[i];
+            if (component && !component[db.atom1]) continue;
+            if (db.type !== 2) continue;
+            var drawn = M.drawnDoubleBond(mol, db, ctx);
+            if (!drawn.stereo && !drawn.straight) continue;
+            var sub1 = otherNeighbour(mol, db.atom1, db.atom2);
+            var sub2 = otherNeighbour(mol, db.atom2, db.atom1);
+            if (sub1 === null || sub2 === null) continue;
+            var want = M.markedRelation(mol, db, sub1, sub2);
+            if (!want) continue;
+            if (drawn.stereo) {
+                var s1 = sideOf(mol, db, db.atom1, sub1), s2 = sideOf(mol, db, db.atom2, sub2);
+                if ((s1 === s2 ? 'cis' : 'trans') === want) continue;
+            }
+            if (redrawDoubleBond(mol, db, sub1, sub2, want)) redrawn++;
+        }
+        return redrawn;
+    }
+
+    function otherNeighbour(mol, atomId, partnerId) {
+        var nbrs = mol.getNeighbors(atomId);
+        for (var i = 0; i < nbrs.length; i++) if (nbrs[i] !== partnerId) return nbrs[i];
+        return null;
+    }
+
+    // +1 or -1: the side of the axis atom1 -> atom2 that sub (on end) is on.
+    function sideOf(mol, db, end, sub) {
+        var a = mol.getAtom(db.atom1), b = mol.getAtom(db.atom2);
+        var e = mol.getAtom(end), x = mol.getAtom(sub);
+        var cross = (b.x - a.x) * (x.y - e.y) - (b.y - a.y) * (x.x - e.x);
+        return cross > 0 ? 1 : -1;
+    }
+
+    function redrawDoubleBond(mol, db, sub1, sub2, want) {
+        function half(start, blocked) {
+            var seen = {}; seen[blocked] = true; seen[start] = true;
+            var queue = [start], out = [];
+            while (queue.length) {
+                var id = queue.shift(); out.push(id);
+                var nb = mol.getNeighbors(id);
+                for (var k = 0; k < nb.length; k++) if (!seen[nb[k]]) { seen[nb[k]] = true; queue.push(nb[k]); }
+            }
+            return out;
+        }
+        function turn(ids, centre, angle) {
+            var c = Math.cos(angle), s = Math.sin(angle);
+            ids.forEach(function(id) {
+                var p = mol.getAtom(id);
+                var dx = p.x - centre.x, dy = p.y - centre.y;
+                p.x = centre.x + dx * c - dy * s;
+                p.y = centre.y + dx * s + dy * c;
+            });
+        }
+        function dirOf(from, to) { return Math.atan2(to.y - from.y, to.x - from.x); }
+        var half1 = half(db.atom1, db.atom2), half2 = half(db.atom2, db.atom1);
+        if (half1.indexOf(db.atom2) >= 0) return false;      // in a ring
+        var anchorId = db.atom1, movingId = db.atom2, refA = sub1, refM = sub2, moving = half2;
+        if (half2.length > half1.length) {
+            anchorId = db.atom2; movingId = db.atom1; refA = sub2; refM = sub1; moving = half1;
+        }
+        var A = mol.getAtom(anchorId), B = mol.getAtom(movingId);
+        // Two substituents on one end that are separate branches (not joined
+        // in a ring) can each be turned on their own.
+        function branches(end, partner) {
+            var subs = mol.getNeighbors(end).filter(function(id) { return id !== partner; });
+            if (subs.length !== 2) return null;
+            var first = half(subs[0], end);
+            if (first.indexOf(subs[1]) >= 0) return null;
+            return [{ id: subs[0], ids: first }, { id: subs[1], ids: half(subs[1], end) }];
+        }
+        function place(end, branch, angle) {
+            turn(branch.ids, end, angle - dirOf(end, mol.getAtom(branch.id)));
+        }
+        function spread(a, b) { return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))); }
+        // 1. The bond leaves the anchor away from its substituents.
+        var subsA = mol.getNeighbors(anchorId).filter(function(id) { return id !== movingId; });
+        var current = dirOf(A, B), axis;
+        var splitA = branches(anchorId, movingId);
+        if (splitA && spread(dirOf(A, mol.getAtom(splitA[0].id)), dirOf(A, mol.getAtom(splitA[1].id))) < Math.PI / 2) {
+            // Collapsed: keep the bond, put the two branches at 120 degrees.
+            axis = current;
+            var keep = sideOf(mol, db, anchorId, splitA[0].id);
+            place(A, splitA[0], axis + keep * 2 * Math.PI / 3);
+            place(A, splitA[1], axis - keep * 2 * Math.PI / 3);
+        } else if (subsA.length >= 2) {
+            var sx = 0, sy = 0;
+            subsA.forEach(function(id) {
+                var d = dirOf(A, mol.getAtom(id)); sx += Math.cos(d); sy += Math.sin(d);
+            });
+            axis = Math.hypot(sx, sy) > 1e-6 ? Math.atan2(-sy, -sx) : dirOf(A, mol.getAtom(subsA[0])) + Math.PI / 2;
+        } else {
+            var u = dirOf(A, mol.getAtom(subsA[0]));
+            var c1 = u + 2 * Math.PI / 3, c2 = u - 2 * Math.PI / 3;
+            axis = spread(c1, current) <= spread(c2, current) ? c1 : c2;
+        }
+        turn(moving, A, axis - current);
+        // 2. The moving end's substituents at 120 degrees, on the marked side.
+        var beyond = moving.filter(function(id) { return id !== movingId; });
+        var wantSide = sideOf(mol, db, anchorId, refA) * (want === 'cis' ? 1 : -1);
+        var back = dirOf(B, A);
+        var subsB = mol.getNeighbors(movingId).filter(function(id) { return id !== anchorId; });
+        var splitB = branches(movingId, anchorId);
+        if (subsB.length === 1) {
+            var t1 = back + 2 * Math.PI / 3, t2 = back - 2 * Math.PI / 3;
+            var now = dirOf(B, mol.getAtom(refM));
+            turn(beyond, B, t1 - now);
+            if (sideOf(mol, db, movingId, refM) !== wantSide) turn(beyond, B, t2 - t1);
+        } else if (splitB) {
+            var mine = splitB[0].id === refM ? splitB[0] : splitB[1];
+            var theirs = mine === splitB[0] ? splitB[1] : splitB[0];
+            place(B, mine, back + 2 * Math.PI / 3);
+            if (sideOf(mol, db, movingId, refM) !== wantSide) place(B, mine, back - 2 * Math.PI / 3);
+            place(B, theirs, 2 * back - dirOf(B, mol.getAtom(refM)));
+        } else {
+            var bx = 0, by = 0;
+            subsB.forEach(function(id) {
+                var d = dirOf(B, mol.getAtom(id)); bx += Math.cos(d); by += Math.sin(d);
+            });
+            if (Math.hypot(bx, by) > 1e-6) turn(beyond, B, back - Math.atan2(-by, -bx));
+            if (sideOf(mol, db, movingId, refM) !== wantSide) {
+                // Mirror the far side across the bond axis.
+                var ux = Math.cos(back), uy = Math.sin(back);
+                beyond.forEach(function(id) {
+                    var p = mol.getAtom(id);
+                    var dx = p.x - B.x, dy = p.y - B.y, t = dx * ux + dy * uy;
+                    p.x = B.x + 2 * t * ux - dx;
+                    p.y = B.y + 2 * t * uy - dy;
+                });
+            }
+        }
+        return true;
     }
 
     /**
@@ -1263,33 +2370,30 @@
                 if (ka) { ka.x = winner.snap[k3].x; ka.y = winner.snap[k3].y; }
             }
         } else {
-            restoreSnap();  // no improvement; keep pre-linearisation layout
-            return;
+            // The original can have the best aspect but still be vertical.
+            restoreSnap();
         }
 
-        // Final guarantee: ensure width ≥ height. If not, rotate by π/2.
-        var minX2 = Infinity, maxX2 = -Infinity, minY2 = Infinity, maxY2 = -Infinity;
-        var mcx2 = 0, mcy2 = 0;
-        for (var fi = 0; fi < atomIds.length; fi++) {
-            var fa = mol.getAtom(atomIds[fi]);
-            if (!fa) continue;
-            if (fa.x < minX2) minX2 = fa.x;
-            if (fa.x > maxX2) maxX2 = fa.x;
-            if (fa.y < minY2) minY2 = fa.y;
-            if (fa.y > maxY2) maxY2 = fa.y;
-            mcx2 += fa.x; mcy2 += fa.y;
-        }
-        mcx2 /= atomIds.length;
-        mcy2 /= atomIds.length;
-        if ((maxY2 - minY2) > (maxX2 - minX2)) {
-            var ct2 = Math.cos(-Math.PI / 2), st2 = Math.sin(-Math.PI / 2);
-            for (var fj = 0; fj < atomIds.length; fj++) {
-                var fb = mol.getAtom(atomIds[fj]);
-                if (!fb) continue;
-                var rrx = fb.x - mcx2, rry = fb.y - mcy2;
-                fb.x = mcx2 + rrx * ct2 - rry * st2;
-                fb.y = mcy2 + rrx * st2 + rry * ct2;
-            }
+        return true;
+    }
+
+    function orientChainHorizontally(mol, atomIds) {
+        var atoms = atomIds.map(function(id) { return mol.getAtom(id); });
+        var bounds = atomBounds(atoms);
+        if (bounds.maxY - bounds.minY <= bounds.maxX - bounds.minX) return;
+
+        var before = snapshotAtomPositions(mol, atomIds);
+        var cx = (bounds.minX + bounds.maxX) / 2;
+        var cy = (bounds.minY + bounds.maxY) / 2;
+        atoms.forEach(function(atom) {
+            var dx = atom.x - cx;
+            atom.x = cx + atom.y - cy;
+            atom.y = cy - dx;
+        });
+        // Atom labels remain upright, even when their bonds turn.
+        var quality = global.SDG && global.SDG.LayoutQuality;
+        if (quality && quality.faults && quality.faults(mol, atomIds).labelOverlaps) {
+            restoreAtomPositions(mol, before);
         }
     }
 
@@ -2028,13 +3132,15 @@
         return moved;
     }
 
-    /**
-     * Snap a spiro ring (one shared atom) as a regular polygon rotated
-     * around the shared atom. The ring axis is chosen perpendicular to
-     * the bisector of the two existing in-parent-ring bonds at the spiro
-     * atom (so the new ring extends "outward" — same heuristic as
-     * placeSpiroRing).
-     */
+    /** Bisect the free angle between the two ring bonds. */
+    function outerBisector(atom, neighbours) {
+        if (!neighbours.length) return 0;
+        var first = Math.atan2(atom.y - neighbours[0].y, atom.x - neighbours[0].x);
+        if (neighbours.length === 1) return first;
+        var second = Math.atan2(atom.y - neighbours[1].y, atom.x - neighbours[1].x);
+        return Math.atan2(Math.sin(first) + Math.sin(second), Math.cos(first) + Math.cos(second));
+    }
+
     function snapSpiroRingFromAtom(mol, ring, spiroId, snappedAtomSet, bondLength) {
         var rids = ring.atoms || ring;
         if (!rids || rids.length < 3) return false;
@@ -2058,38 +3164,7 @@
         }
 
         var radius = bondLength / (2 * Math.sin(Math.PI / n));
-        var awayAng;
-        if (snappedNbrs.length >= 2) {
-            // Bisector of existing bonds → perpendicular gives axis.
-            var ba1 = Math.atan2(snappedNbrs[0].y - spiroAtom.y,
-                                 snappedNbrs[0].x - spiroAtom.x);
-            var ba2 = Math.atan2(snappedNbrs[1].y - spiroAtom.y,
-                                 snappedNbrs[1].x - spiroAtom.x);
-            var bisector = Math.atan2(Math.sin(ba1) + Math.sin(ba2),
-                                      Math.cos(ba1) + Math.cos(ba2));
-            // Pick whichever perpendicular is farther from snapped atoms.
-            var p1 = bisector + Math.PI / 2;
-            var p2 = bisector - Math.PI / 2;
-            var cx1 = spiroAtom.x + radius * Math.cos(p1);
-            var cy1 = spiroAtom.y + radius * Math.sin(p1);
-            var cx2 = spiroAtom.x + radius * Math.cos(p2);
-            var cy2 = spiroAtom.y + radius * Math.sin(p2);
-            var s1 = 0, s2 = 0;
-            for (var pid2 in snappedAtomSet) {
-                if (parseInt(pid2, 10) === spiroId) continue;
-                var pa2 = mol.getAtom(parseInt(pid2, 10));
-                if (!pa2) continue;
-                s1 += (cx1 - pa2.x) * (cx1 - pa2.x) + (cy1 - pa2.y) * (cy1 - pa2.y);
-                s2 += (cx2 - pa2.x) * (cx2 - pa2.x) + (cy2 - pa2.y) * (cy2 - pa2.y);
-            }
-            awayAng = (s1 >= s2) ? p1 : p2;
-        } else if (snappedNbrs.length === 1) {
-            // Go directly opposite the single placed bond.
-            awayAng = Math.atan2(spiroAtom.y - snappedNbrs[0].y,
-                                 spiroAtom.x - snappedNbrs[0].x);
-        } else {
-            awayAng = 0;
-        }
+        var awayAng = outerBisector(spiroAtom, snappedNbrs);
 
         var cx = spiroAtom.x + radius * Math.cos(awayAng);
         var cy = spiroAtom.y + radius * Math.sin(awayAng);
@@ -2515,8 +3590,7 @@
      * Returns {tmplIdx: molAtomId} or null.
      */
     function greedyMatchTemplate(mol, sysAtomIds, tmpl) {
-        if (typeof SMSDMCS === 'undefined' || !SMSDMCS._greedyProbe) return null;
-        if (typeof SMSDGraph === 'undefined') return null;
+        if (typeof SMSDGraph === 'undefined' || !SMSDGraph.greedyProbe) return null;
 
         try {
             // -- Stage 1: element-frequency screen (O(N)) --
@@ -2592,7 +3666,7 @@
                 g1 = gSub; g2 = gTmpl; tmplIsQuery = false;
             }
 
-            var greedyMap = SMSDMCS._greedyProbe(g1, g2, opts);
+            var greedyMap = SMSDGraph.greedyProbe(g1, g2, opts);
             if (!greedyMap) return null;
 
             // Count matched atoms
@@ -2752,6 +3826,16 @@
         var pathA = ringInteriorPath(rA, ends[0], ends[1], sharedSet);
         var pathB = ringInteriorPath(rB, ends[0], ends[1], sharedSet);
         if (!pathA || !pathB || pathA.length !== 2 || pathB.length !== 2) return null;
+
+        // Keep the more substituted path on the outside of the projection.
+        function branches(path) {
+            return mol.getNeighbors(path[0]).length + mol.getNeighbors(path[1]).length;
+        }
+        if (branches(pathA) > branches(pathB)) {
+            var swap = pathA;
+            pathA = pathB;
+            pathB = swap;
+        }
 
         var mapping = {};
         mapping[0] = ends[0];
@@ -3201,7 +4285,7 @@
      *   - BFS fuse subsequent rings by reflecting across shared edges
      *   - Spiro rings placed by rotating away from existing bonds
      */
-    function layoutRingSystem(mol, allRings, systemRingIndices, placed, ringAtomSet) {
+    function layoutRingSystem(mol, allRings, systemRingIndices, placed, ringAtomSet, fullSize) {
         if (systemRingIndices.length === 0) return;
 
         // Sort: place largest ring first (gives best scaffold for polycyclics)
@@ -3256,7 +4340,7 @@
             }
         }
 
-        placeRingAsPolygon(mol, firstRing, 0, 0, seedAngle, placed);
+        placeRingAsPolygon(mol, firstRing, 0, 0, seedAngle, placed, fullSize);
 
         // Greedy ring placement: at each step pick the unplaced ring with
         // the highest "fitness" against the already-placed system. The
@@ -3357,14 +4441,14 @@
     // Place a ring as a regular polygon
     // -----------------------------------------------------------------
 
-    function placeRingAsPolygon(mol, ring, cx, cy, startAngle, placed) {
+    function placeRingAsPolygon(mol, ring, cx, cy, startAngle, placed, fullSize) {
         var size = ring.length;
         var step = TWO_PI / size;
         var radius = BOND_LENGTH / (2 * Math.sin(Math.PI / size));
 
         // Macrocycle tightening: rings with 12+ atoms get a gradually
         // reduced radius so that they don't expand to absurdly large polygons.
-        if (size >= 12) {
+        if (size >= 12 && !fullSize) {
             var t = Math.min((size - 12) / 18, 1.0);
             radius *= 0.85 - 0.30 * t;
         }
@@ -3704,9 +4788,7 @@
             radius *= 0.85 - 0.30 * t;
         }
 
-        // For a proper spiro junction, the second ring should be placed
-        // perpendicular to the first ring's bonds at the shared atom.
-        // Find the two existing bonds from the spiro atom in the first ring.
+        // The two projected ring interiors lie on opposite sides of the junction.
         var neighbors = mol.getNeighbors(spiroAtomId);
         var placedNbrs = [];
         for (var i = 0; i < neighbors.length; i++) {
@@ -3715,49 +4797,7 @@
             }
         }
 
-        var awayAngle;
-        if (placedNbrs.length >= 2) {
-            // Compute the bisector angle of the two placed bonds at the
-            // spiro atom, then place the new ring perpendicular to it.
-            // The bisector points "into" the first ring; the perpendicular
-            // gives the direction for the new ring's axis.
-            var a1 = Math.atan2(placedNbrs[0].y - spiroAtom.y,
-                                placedNbrs[0].x - spiroAtom.x);
-            var a2 = Math.atan2(placedNbrs[1].y - spiroAtom.y,
-                                placedNbrs[1].x - spiroAtom.x);
-            // Average angle via unit-circle addition
-            var bisector = Math.atan2(
-                Math.sin(a1) + Math.sin(a2),
-                Math.cos(a1) + Math.cos(a2)
-            );
-            // Perpendicular to bisector, pointing away from the first ring
-            // Try both perpendicular directions; pick the one farther from
-            // placed atoms
-            var perp1 = bisector + Math.PI / 2;
-            var perp2 = bisector - Math.PI / 2;
-            var cx1 = spiroAtom.x + radius * Math.cos(perp1);
-            var cy1 = spiroAtom.y + radius * Math.sin(perp1);
-            var cx2 = spiroAtom.x + radius * Math.cos(perp2);
-            var cy2 = spiroAtom.y + radius * Math.sin(perp2);
-
-            var s1 = 0, s2 = 0;
-            for (var id in placed) {
-                if (!placed[id]) continue;
-                var pa = mol.getAtom(parseInt(id));
-                if (!pa) continue;
-                s1 += distSq(cx1, cy1, pa.x, pa.y);
-                s2 += distSq(cx2, cy2, pa.x, pa.y);
-            }
-            awayAngle = s1 >= s2 ? perp1 : perp2;
-        } else if (placedNbrs.length === 1) {
-            // Only one placed neighbour: go directly opposite
-            awayAngle = Math.atan2(
-                spiroAtom.y - placedNbrs[0].y,
-                spiroAtom.x - placedNbrs[0].x
-            );
-        } else {
-            awayAngle = 0;
-        }
+        var awayAngle = outerBisector(spiroAtom, placedNbrs);
 
         var cx = spiroAtom.x + radius * Math.cos(awayAngle);
         var cy = spiroAtom.y + radius * Math.sin(awayAngle);
@@ -4779,9 +5819,40 @@
     Layout.getRingInfo = function (mol) {
         var components = mol.getComponents();
         var allRings   = [];
+        // Rings the aromaticity model accepts, keyed by their sorted atoms;
+        // worked out once, and only if some ring needs it.
+        var perceived = null;
+        function ringKey(atoms) { return atoms.slice().sort(function (a, b) { return a - b; }).join(','); }
+        function perceivedAromatic(atoms) {
+            if (!perceived) {
+                perceived = {};
+                var found = [];
+                if (typeof Molecule.perceiveAromaticity === 'function') Molecule.perceiveAromaticity(mol, found);
+                found.forEach(function (r) { perceived[ringKey(r)] = true; });
+            }
+            return !!perceived[ringKey(atoms)];
+        }
+        // A saturated ring carbon (no multiple bond, no charge), or a double
+        // bond from a ring atom to an atom in no ring.
+        function ringRulesOutCircle(atoms, inSomeRing) {
+            for (var i = 0; i < atoms.length; i++) {
+                var a = mol.getAtom(atoms[i]);
+                var bonds = mol.getBondsOfAtom(atoms[i]), multiple = false;
+                for (var j = 0; j < bonds.length; j++) {
+                    if (bonds[j].type === Molecule.BOND_DOUBLE || bonds[j].type === Molecule.BOND_TRIPLE) {
+                        multiple = true;
+                        if (!inSomeRing[bonds[j].otherAtom(atoms[i])]) return true;
+                    }
+                }
+                if (a.symbol === 'C' && !multiple && !a.charge && !a.radical && !a.aromatic) return true;
+            }
+            return false;
+        }
 
         for (var ci = 0; ci < components.length; ci++) {
             var rings = perceiveSSSR(mol, components[ci]);
+            var inSomeRing = {};
+            rings.forEach(function (r) { r.forEach(function (id) { inSomeRing[id] = true; }); });
 
             for (var ri = 0; ri < rings.length; ri++) {
                 var ring = rings[ri];
@@ -4804,9 +5875,15 @@
                     if (bond && bond.type === Molecule.BOND_DOUBLE) hasDouble = true;
                 }
 
-                // Aromatic if SMILES flagged it, or heuristic 5/6-ring + double bond
-                var isAromatic = allAroFlag ||
-                    (hasDouble && (ring.length === 5 || ring.length === 6));
+                // Aromatic if SMILES flagged it, or, for a ring drawn with
+                // double bonds: a 5- or 6-membered ring with no saturated
+                // carbon and no C=O, C=N or C=C out of the ring (a Kekule
+                // benzene, pyrylium, selenophene), or any ring the
+                // aromaticity model accepts (2-pyridone, tropylium).
+                // Cyclohexene, cyclopentadiene and quinone rings get no circle.
+                var isAromatic = allAroFlag || (hasDouble &&
+                    (((ring.length === 5 || ring.length === 6) && !ringRulesOutCircle(ring, inSomeRing)) ||
+                     perceivedAromatic(ring)));
 
                 allRings.push({
                     atoms:    ring,

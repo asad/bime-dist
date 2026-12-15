@@ -5,8 +5,8 @@ abstract: >
   An open-source, dependency-free, browser-based molecule editor for drawing,
   editing, and exporting chemical structures, reactions, and SMARTS queries.
 type: software
-version: "3.0.3"
-date-released: "2026-07-12"
+version: "3.0.4"
+date-released: "2026-12-15"
 license: Apache-2.0
 repository-code: "https://github.com/asad/bime-dist"
 url: "https://asad.github.io/bime-dist/"

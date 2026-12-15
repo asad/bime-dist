@@ -82,7 +82,11 @@
             id: 'file', label: '', placement: 'top', row: 1,
             items: [
                 { id: 'new', label: 'New', icon: 'new', type: 'action',
-                  tooltip: 'New molecule — clear the canvas and start fresh' }
+                  tooltip: 'New molecule — clear the canvas and start fresh' },
+                { id: 'open', label: 'Open', icon: 'open', type: 'action',
+                  tooltip: 'Open a file — read a MOL, SDF, RXN, SMILES or text file from your computer (max 5 MB)' },
+                { id: 'save', label: 'Save', icon: 'save', type: 'action',
+                  tooltip: 'Save as — download the drawing as MOL V2000, MOL V3000, RXN, SMILES, SVG or PNG' }
             ]
         },
         {
@@ -108,6 +112,15 @@
             ]
         },
         {
+            id: 'charge', label: 'Charge', placement: 'top', row: 1,
+            items: [
+                { id: 'chargeplus',  label: '+', icon: 'chargeplus', type: 'tool',
+                  tooltip: 'Charge + — click an atom to raise its formal charge by one (or press + over an atom)' },
+                { id: 'chargeminus', label: '\u2212', icon: 'chargeminus', type: 'tool',
+                  tooltip: 'Charge \u2212 — click an atom to lower its formal charge by one (or press - over an atom)' },
+            ]
+        },
+        {
             id: 'rings', label: 'Rings', collapsed: true, placement: 'left',
             items: [
                 { id: 'ring3', label: '3',  icon: 'ring3', type: 'ring', size: 3,
@@ -120,6 +133,28 @@
                   tooltip: '6-membered ring — drop a regular hexagon (benzene / cyclohexane) on the canvas' },
                 { id: 'ring7', label: '7',  icon: 'ring7', type: 'ring', size: 7,
                   tooltip: '7-membered ring — drop a regular heptagon (cycloheptane / tropylium) on the canvas' },
+            ]
+        },
+        {
+            id: 'markush', label: 'Markush', placement: 'left',
+            items: [
+                { id: 'rgroup',      label: 'R#',    icon: 'rgroup',      type: 'tool',
+                  tooltip: 'R-group — click an atom to make it R1, click again for R2 \u2026 R32 (Shift-click steps back); click empty canvas for a new R1' },
+                { id: 'attachpt',    label: 'Attach', icon: 'attachpt',   type: 'tool',
+                  tooltip: 'Attachment point — on an R-group member fragment, click an atom to cycle first \u2192 second \u2192 both \u2192 none' },
+                { id: 'rgroupdef',   label: 'R def', icon: 'rgroupdef',   type: 'tool',
+                  tooltip: 'R-group member — click a fragment to make it a member of R1 (again for the next R number in the drawing, Shift-click to clear); saved as MOL V3000 or RGfile' },
+                { id: 'multicentre', label: 'Var',   icon: 'multicentre', type: 'tool',
+                  tooltip: 'Position variation — pick the ring atoms a substituent may sit on (or select them first), then click the substituent, or empty canvas for a new one' },
+            ]
+        },
+        {
+            id: 'annotate', label: 'Text', placement: 'left',
+            items: [
+                { id: 'textnote', label: 'Note',  icon: 'textnote', type: 'tool',
+                  tooltip: 'Text note — click the canvas to add a note; click a note to edit it, drag it to move it' },
+                { id: 'title',    label: 'Title', icon: 'title',    type: 'action',
+                  tooltip: 'Title — name the molecule or reaction; the name is saved on the first line of MOL and RXN files and shown in SVG and PNG images' },
             ]
         },
         {
@@ -319,6 +354,7 @@
         var drawW = this._drawArea.clientWidth || 500;
         var drawH = this._drawArea.clientHeight || 380;
         this.renderer = new Renderer(this._drawArea, drawW, drawH);
+        if (params.style) this.renderer.setStyle(params.style);
         this.renderer.setMolecule(this.molecule);
 
         // Center the view
@@ -610,7 +646,10 @@
         edit:     'Editing — Select, Delete, Move atoms or fragments; Undo/Redo recent edits; Clear empties the canvas.',
         view:     'View controls — auto-layout, zoom in/out/fit, toggle CIP R/S and E/Z stereodescriptors, explicit hydrogens, and aromatic display.',
         reaction: 'Reaction tools — Arrow draws a reaction arrow; Map sets atom-atom map numbers manually; Map # toggles their display; Auto-map runs RDT (Rahman 2016) atom-atom mapping; Colors toggles per-atom RDT-style halos; Pairs toggles the molecule-pair overlay.',
-        export:   'Export — Name (toggle/edit molecule name), SVG/PNG/Print/Copy save the canvas as image, vector or to clipboard.'
+        export:   'Export — Name (toggle/edit molecule name), SVG/PNG/Print/Copy save the canvas as image, vector or to clipboard.',
+        charge:   'Charge — + raises and \u2212 lowers the formal charge of the atom you click. The + and - keys do the same for the hovered or selected atom.',
+        markush:  'Markush — R# turns an atom into R1\u2026R32; Attach marks the first / second attachment point of an R-group member; R def makes a drawn fragment a member of an R-group definition; Var draws a position-variation bond from a substituent to any of the ring atoms you pick. Save position variation as MOL V3000 or SMILES, and R-group definitions as MOL V3000 or RGfile (MOL V2000 holds neither).',
+        annotate: 'Text — Note places a free-text note on the canvas (notes are drawing annotations, not chemistry, so structure files do not carry them); Title names the molecule or reaction.'
     };
 
     /**
@@ -701,7 +740,10 @@
     MolEditor.prototype._buildToolbar = function() {
         var self = this;
         this._toolbarButtons = {};
-        this._atomBarButtons = {};
+        // _atomBarButtons belongs to _buildAtomBar. The constructor builds the
+        // atom bar before the toolbar, so clearing the map here left every atom
+        // button unregistered and a chosen atom never showed as pressed.
+        // _rebuildToolbar clears it before rebuilding the atom bar.
 
         // v1.4.3: apply user-customized toolbar layout from localStorage
         // before building the DOM. ToolbarPrefs.applyToGroups returns a
@@ -1269,6 +1311,16 @@
             // v2.4.4: shortcuts — a small keyboard glyph (decorative; aria-hidden
             // on the <svg> wrapper). A keyboard outline with a few key dots and a
             // wide space-bar; not a pictographic emoji.
+            open: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1" fill="none"/><path d="M3 7v11a2 2 0 0 0 2 2h13l3-9H7l-3 9" fill="none"/>',
+            save: '<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none"/><path d="M7 3v5h8V3" fill="none"/><rect x="7" y="13" width="10" height="6" rx="1" fill="none"/>',
+            chargeplus: '<circle cx="12" cy="12" r="8" fill="none"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>',
+            chargeminus: '<circle cx="12" cy="12" r="8" fill="none"/><line x1="8" y1="12" x2="16" y2="12"/>',
+            rgroup: '<text x="12" y="16" font-size="11" fill="currentColor" stroke="none" text-anchor="middle" font-weight="bold">R#</text>',
+            rgroupdef: '<rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke-width="1.4" stroke-dasharray="2.5,2"/><text x="12" y="15.5" font-size="9" fill="currentColor" stroke="none" text-anchor="middle" font-weight="bold">R=</text>',
+            attachpt: '<line x1="4" y1="12" x2="13" y2="12"/><path d="M14 5l3 2.3-3 2.3 3 2.4-3 2.3 3 2.4-3 2.3" fill="none" stroke-width="1.6"/>',
+            multicentre: '<polygon points="9,5 3,8.5 3,15.5 9,19 15,15.5 15,8.5" fill="none" stroke-width="1.6"/><circle cx="9" cy="12" r="1.6" fill="currentColor" stroke="none"/><line x1="9" y1="12" x2="21" y2="12"/><circle cx="3" cy="8.5" r="1.6" fill="none" stroke-width="1.2" stroke-dasharray="1.2,1"/><circle cx="3" cy="15.5" r="1.6" fill="none" stroke-width="1.2" stroke-dasharray="1.2,1"/>',
+            textnote: '<polyline points="5 7 5 4 19 4 19 7" fill="none"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="9" y1="20" x2="15" y2="20"/>',
+            title: '<rect x="3" y="5" width="18" height="14" rx="2" fill="none"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="14" x2="13" y2="14"/>',
             shortcuts: '<rect x="2" y="6" width="20" height="12" rx="2" fill="none"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/>'
         };
         var svg = icons[item.icon] || icons[item.id] || '';
@@ -1335,6 +1387,13 @@
             // v2.0.29: IUPAC mechanism curly arrows (pair / single).
             case 'curly-pair':   this._currentTool = new EditorTools.CurlyArrowTool(this, 'pair'); break;
             case 'curly-single': this._currentTool = new EditorTools.CurlyArrowTool(this, 'single'); break;
+            case 'chargeplus':  this._currentTool = new EditorTools.ChargeTool(this, 1); break;
+            case 'chargeminus': this._currentTool = new EditorTools.ChargeTool(this, -1); break;
+            case 'rgroup':      this._currentTool = new EditorTools.RGroupTool(this); break;
+            case 'attachpt':    this._currentTool = new EditorTools.AttachPointTool(this); break;
+            case 'rgroupdef':   this._currentTool = new EditorTools.RGroupMemberTool(this); break;
+            case 'multicentre': this._currentTool = new EditorTools.MulticentreTool(this); break;
+            case 'textnote':    this._currentTool = new EditorTools.NoteTool(this); break;
             default:        this._currentTool = new EditorTools.SelectTool(this); break;
         }
         this._currentTool.activate();
@@ -1689,11 +1748,11 @@
         switch (action) {
             case 'undo':
                 var state = this.history.undo(this.molecule);
-                if (state) { this._restoreMolecule(state); this.render(); this._updateNameStatus(); this._fireCallback('AfterStructureModified'); }
+                if (state) { this._restoreMolecule(state); this.render(); this._updateCanvasDescription(); this._updateNameStatus(); this._fireCallback('AfterStructureModified'); }
                 break;
             case 'redo':
                 state = this.history.redo(this.molecule);
-                if (state) { this._restoreMolecule(state); this.render(); this._updateNameStatus(); this._fireCallback('AfterStructureModified'); }
+                if (state) { this._restoreMolecule(state); this.render(); this._updateCanvasDescription(); this._updateNameStatus(); this._fireCallback('AfterStructureModified'); }
                 break;
             case 'clear':
                 this.saveHistory();
@@ -1814,6 +1873,15 @@
                 break;
             case 'customize':
                 this._openCustomizePanel();
+                break;
+            case 'open':
+                this._openFilePicker();
+                break;
+            case 'save':
+                this._showSaveMenu();
+                break;
+            case 'title':
+                this._editMolNameInline();
                 break;
             case 'shortcuts':
                 this._showShortcutHelp();
@@ -2074,6 +2142,7 @@
             'f': 'F', 'i': 'I', 'h': 'H', 'b': 'B'
         };
         var SHIFT_ELEMENT_KEYS = { 'c': 'Cl', 'b': 'Br' };
+        var CHARGE_KEYS = { '+': 1, '-': -1 };
 
         self._keydownHandler = function(e) {
             if (!self._isShortcutContext(e.target)) return;
@@ -2128,6 +2197,13 @@
                 self._deleteViaKeyboard();
                 return;
             }
+            // + / - : raise or lower the charge of the hovered or selected
+            // atom (the same code as the Charge + / − buttons).
+            if (Object.prototype.hasOwnProperty.call(CHARGE_KEYS, e.key)) {
+                e.preventDefault();
+                self._applyChargeShortcut(CHARGE_KEYS[e.key]);
+                return;
+            }
             // Bond-type number keys: arm the matching bond tool.
             if (Object.prototype.hasOwnProperty.call(BOND_KEYS, e.key)) {
                 e.preventDefault();
@@ -2179,12 +2255,7 @@
                 if (self._options.depict) return;
                 var file = e.dataTransfer.files[0];
                 if (!file) return;
-                readMolecularTextFile(file, function(text) {
-                    self.readGenericMolecularInput(text);
-                    self.showInfo('Loaded: ' + file.name);
-                }, function(err) {
-                    self.showInfo(err && err.message ? err.message : 'Could not read file');
-                });
+                self._loadMolecularFile(file);
             }
         };
         container.addEventListener('dragover', self._dropHandlers.onDragOver);
@@ -2310,7 +2381,9 @@
         // now C(CC)CCC. The _loadingInProgress flag is set by load methods
         // (readGenericMolecularInput etc.) to suppress this auto-clear.
         if (!this._loadingInProgress) {
-            if (this.molecule && this.molecule.name) {
+            // A name the user typed (Title) stays; one from a file or a
+            // lookup described the old structure and goes.
+            if (this.molecule && this.molecule.name && !this.molecule.nameLocked) {
                 this.molecule.name = '';
                 if (this.renderer) this.renderer.showMolName = false;
                 if (typeof this._updateNameStatus === 'function') {
@@ -2326,6 +2399,13 @@
             typeof this.molecule.computeReactionPlusSigns === 'function') {
             this.molecule.reactionPlusSigns =
                 this.molecule.computeReactionPlusSigns(this.molecule.reactionArrow);
+        }
+        // An edit may move atoms: a wedge drawn by hand or read from a file
+        // is read again for its centre, and the wedges drawn for the other
+        // centres are chosen again, so the drawing keeps showing the stereo.
+        if (this.molecule) {
+            _rereadDrawnWedges(this.molecule);
+            _refreshDepictedWedges(this.molecule);
         }
         this.render();
         // v2.3.7 (P1-6): refresh the draw-canvas accessible name from the SAME
@@ -2415,6 +2495,10 @@
                 atom.highlighted    = true; // renderer pairs the two flags
             }
             if (a.bgColor)   atom.bgColor   = a.bgColor;
+            if (a.rgroup)      atom.rgroup      = a.rgroup;
+            if (a.attachPoint) atom.attachPoint = a.attachPoint;
+            if (a.rgroupMember) atom.rgroupMember = a.rgroupMember;
+            if (a.alias) atom.alias = a.alias;
             idMap[a.id] = atom.id;
         }
         for (var i = 0; i < json.bonds.length; i++) {
@@ -2425,11 +2509,29 @@
             var bond = this.molecule.addBond(a1, a2, b.type);
             if (bond) {
                 bond.stereo = b.stereo || 0;
+                bond.stereoKind = b.stereoKind || '';
                 // FIX: restore bond CIP label (E/Z) and bgColor highlight halo.
                 if (b.cipLabel) bond.cipLabel = b.cipLabel;
                 if (b.bgColor)  bond.bgColor  = b.bgColor;
+                if (b.depictStereoDrawn && b.depictStereo) {
+                    bond.depictStereo = b.depictStereo;
+                    bond.depictStereoFromAtom = (b.depictStereoFromAtom in idMap) ? idMap[b.depictStereoFromAtom] : b.depictStereoFromAtom;
+                    bond.depictStereoDrawn = true;
+                }
+                if (b.endpoints && b.endpoints.length) {
+                    bond.endpoints = b.endpoints.map(function(id) { return (id in idMap) ? idMap[id] : id; });
+                    bond.attach = b.attach || 'ANY';
+                }
             }
         }
+        if (json.notes && json.notes.length) {
+            for (var ni = 0; ni < json.notes.length; ni++) {
+                var n = json.notes[ni];
+                this.molecule.addNote(n.x, n.y, n.text);
+            }
+        }
+        if (json.nameLocked) this.molecule.nameLocked = true;
+        if (json.rgroupLogic) this.molecule.rgroupLogic = JSON.parse(JSON.stringify(json.rgroupLogic));
         if (json.reactionArrow) this.molecule.reactionArrow = json.reactionArrow;
         // FIX: also restore reactionPlusSigns so undo/redo of reaction edits
         // doesn't drop the plus signs between components.
@@ -2479,8 +2581,15 @@
     // Public API
     // =========================================================================
     MolEditor.prototype.smiles = function() {
-        if (typeof SmilesWriter !== 'undefined') return SmilesWriter.write(this.molecule);
-        return ''; // SmilesWriter not loaded yet
+        if (typeof SmilesWriter === 'undefined') return ''; // SmilesWriter not loaded yet
+        try {
+            return SmilesWriter.write(this.molecule);
+        } catch (err) {
+            // The writer refuses what SMILES cannot express (it never writes
+            // an approximation); say why instead of returning a wrong string.
+            if (this.showInfo) this.showInfo(err && err.message ? err.message : String(err));
+            return '';
+        }
     };
 
     MolEditor.prototype.molFile = function(v3000) {
@@ -2499,8 +2608,23 @@
         return ''; // JME format not implemented
     };
 
+    // A file BIME saved carries a provenance stamp: on the header comment line
+    // of a MOL / SDF / RXN / RGfile ("BIME <v> | BioInception Labs | <hash>",
+    // after any comment the file had), a trailing block for SMILES, and a
+    // leading block in files from earlier releases. It is not chemistry: drop
+    // it before the format is detected, so a saved file opens again unchanged.
+    var STAMP_BLOCK = /# BIME-STAMP-BEGIN[\s\S]*?# BIME-STAMP-END[^\r\n]*(?:\r\n|\r|\n)?/g;
+    var STAMP_LINE = /(?:[ \t]*\|[ \t]*)?BIME \S+ \| BioInception Labs \| [a-z0-9]+:[0-9a-f]+[ \t]*$/gm;
+    function stripProvenanceStamp(text) {
+        return String(text).replace(STAMP_BLOCK, '').replace(STAMP_LINE, '');
+    }
+
     MolEditor.prototype.readGenericMolecularInput = function(input) {
         if (!input || !input.trim()) return;
+        if (input.indexOf('# BIME-STAMP-BEGIN') >= 0 || input.indexOf('| BioInception Labs |') >= 0) {
+            input = stripProvenanceStamp(input);
+        }
+        if (!input.trim()) return;
         input = input.trim();
         if (input.length > MAX_IMPORT_BYTES) {
             if (this.showInfo) {
@@ -2527,54 +2651,230 @@
         this._nameRequestSeq = (this._nameRequestSeq || 0) + 1;
         // Only show name if the molecule already has one (e.g. from MOL file header)
         // Detect format
-        if (input.indexOf('$RXN') >= 0) {
+        if (/^\$RXN(?:[ \t]+V[23]000)?[ \t]*(?:[\r\n]|$)/.test(input)) {
             // RXN file
             this.molecule.clear();
             this._parseRxnFile(input);
-            this.renderer.centerMolecule();
-            this.changed();
-            this._updateNameStatus();
-        } else if (input.indexOf('V2000') >= 0 || input.indexOf('V3000') >= 0 || input.indexOf('M  END') >= 0) {
+        } else if (/^\$MDL/.test(input)) {
+            // V2000 RGfile: root structure plus R-group member fragments.
+            this.molecule.clear();
+            this._parseRgfile(input, this.molecule);
+        } else if (/^(?:[\d \t]+V[23]000|M  END)[ \t]*$/m.test(input)) {
             // MOL or SDF format — parse the molblock up to M  END, then check for SDF > <NAME> field
             this.molecule.clear();
-            var molEnd = input.indexOf('M  END');
+            var molEnd = input.search(/^M  END[ \t]*$/m);
             var molPart = molEnd >= 0 ? input.substring(0, molEnd + 6) : input;
-            if (molPart.indexOf('V3000') >= 0) {
+            // The counts line sits under three header lines (name, program,
+            // comment), any of which may be blank. The input was trimmed, which
+            // drops leading blank ones, so a file with no name read as empty.
+            var headLines = molPart.split(/\r\n|\r|\n/, 4);
+            var v3000 = false;
+            for (var hl = 0; hl < headLines.length; hl++) {
+                if (/^[\d \t]+V[23]000\s*$/.test(headLines[hl])) {
+                    v3000 = /V3000\s*$/.test(headLines[hl]);
+                    molPart = new Array(3 - hl + 1).join('\n') + molPart;
+                    break;
+                }
+            }
+            if (v3000 || /^M  V30 BEGIN CTAB/m.test(molPart)) {
                 this._parseMolV3000(molPart, this.molecule);
             } else {
                 this._parseMolV2000(molPart, this.molecule);
             }
-            // If this is an SDF block, extract data fields after M  END.
-            // FIX: accept classic-Mac \r as a line separator too.
-            var nameMatch = input.match(/^> <NAME>(?:\r\n|\r|\n)([^\r\n]*)/m);
+            // Only the first structure is opened, so read only its data fields.
+            var fields = molEnd < 0 ? '' : input.slice(molEnd + 6).split(/^\$\$\$\$[ \t]*$/m, 1)[0];
+            var nameMatch = fields.match(/^>[ \t]*<NAME>[^\r\n]*(?:\r\n|\r|\n)([^\r\n]*)/m);
             if (nameMatch && nameMatch[1].trim()) {
                 this.molecule.name = nameMatch[1].trim();
             }
-            // FIX: also extract > <COMMENT> if present (round-trips with writer).
-            var commentMatch = input.match(/^> <COMMENT>(?:\r\n|\r|\n)([^\r\n]*)/m);
+            var commentMatch = fields.match(/^>[ \t]*<COMMENT>[^\r\n]*(?:\r\n|\r|\n)([^\r\n]*)/m);
             if (commentMatch && commentMatch[1].trim()) {
                 this.molecule.comment = commentMatch[1].trim();
             }
-            this.renderer.centerMolecule();
-            this.changed();
-            this._updateNameStatus();
         } else {
-            // Assume SMILES
-            if (typeof SmilesParser !== 'undefined') {
-                this.molecule.clear();
-                SmilesParser.parse(input, this.molecule);
-                // If SmilesParser extracted a name from the input (e.g. "CCO ethanol"),
-                // keep it; otherwise try the common-molecules database and NCI Cactus
-                if (!this.molecule.name) {
-                    this.molecule.name = this._lookupCommonName(input) || '';
-                }
-                // External name lookup removed in v1.0.1 for privacy.
-                this.renderer.centerMolecule();
-                this.changed();
-                this._updateNameStatus();
+            if (typeof SmilesParser === 'undefined') return;
+            this.molecule.clear();
+            SmilesParser.parse(input, this.molecule);
+            if (!this.molecule.name) {
+                this.molecule.name = this._lookupCommonName(input) || '';
             }
         }
+        this.renderer.centerMolecule(this.molecule.reactionArrow ? undefined : 1);
+        this.changed();
+        this._updateNameStatus();
     };
+
+    // =========================================================================
+    // Molfile stereochemistry
+    // =========================================================================
+    //
+    // A molfile carries stereo as drawing: wedge and hash bonds at tetrahedral
+    // centres, and 2D geometry at double bonds. The editor's own stereo model
+    // is the SMILES one (atom.chirality, and / \ marks on the single bonds
+    // next to a stereo double bond), which is what the SMILES writer, the CIP
+    // labeller and the layout read. _perceiveMolfileStereo translates the
+    // first into the second once, when a molfile is read. The wedges stay on
+    // their bonds (stereoKind 'wedge') so the drawing looks as it was drawn.
+
+    // A molfile aromatic bond (type 4) is held the way aromatic SMILES is: a
+    // single bond between atoms flagged aromatic, which the SMILES writer
+    // writes in lower case and the molfile writer kekulises.
+    function _markAromaticBond(mol, id1, id2) {
+        mol.getAtom(id1).aromatic = true;
+        mol.getAtom(id2).aromatic = true;
+    }
+
+    // Wedges the layout draws (bond.depictStereo) show atom.chirality for the
+    // coordinates they were chosen for. Choose them again after atoms move.
+    function _refreshDepictedWedges(mol) {
+        var sdg = (typeof SDG !== 'undefined') ? SDG : null;
+        if (!sdg || !sdg.NonplanarBonds || !mol || !mol.atoms) return;
+        if (typeof Layout !== 'undefined' && Layout.options && Layout.options.assignWedgeDash === false) return;
+        for (var i = 0; i < mol.atoms.length; i++) {
+            if (mol.atoms[i].chirality) { sdg.NonplanarBonds.assign(mol); return; }
+        }
+        for (var j = 0; j < mol.bonds.length; j++) {
+            if (mol.bonds[j].depictStereo) { sdg.NonplanarBonds.assign(mol); return; }
+        }
+    }
+
+    // A wedge drawn by hand or read from a file is the drawing's word on the
+    // centre at its narrow end, so when atoms move the centre is read again.
+    function _rereadDrawnWedges(mol) {
+        if (!mol || !mol.bonds) return;
+        var seen = {};
+        for (var i = 0; i < mol.bonds.length; i++) {
+            var b = mol.bonds[i];
+            var narrow = (b.stereoKind === 'wedge' && b.stereo) ? b.atom1
+                : (b.depictStereoDrawn && b.depictStereo ? b.depictStereoFromAtom : null);
+            if (narrow === null || narrow === undefined || b.type !== Molecule.BOND_SINGLE || seen[narrow]) continue;
+            seen[narrow] = true;
+            var centre = mol.getAtom(narrow);
+            var read = centre ? Molecule.wedgeChirality(mol, centre) : '';
+            if (read) centre.chirality = read;
+        }
+    }
+
+    // A valence stated in the file (V2000 vvv, V3000 VAL=) fixes the
+    // hydrogen count: valence minus the bond orders read. A bare metal written
+    // with valence zero stays without hydrogens. An atom on an aromatic (type
+    // 4) bond has no whole bond-order sum, so its count is worked out as usual.
+    function _applyStatedValence(mol, stated) {
+        for (var id in stated) {
+            var atom = mol.getAtom(+id);
+            if (atom && !atom.aromatic) atom.hydrogens = Math.max(0, stated[id] - mol.bondOrderSum(atom.id));
+        }
+    }
+
+    function _perceiveMolfileStereo(mol, unspecifiedDoubleBonds) {
+        var i, j;
+        // 1. Tetrahedral centres at the narrow end of a wedge or hash.
+        for (i = 0; i < mol.bonds.length; i++) {
+            var wb = mol.bonds[i];
+            if (wb.stereoKind !== 'wedge' || !wb.stereo || wb.type !== Molecule.BOND_SINGLE) continue;
+            var centre = mol.getAtom(wb.atom1);
+            if (centre && !centre.chirality) centre.chirality = Molecule.wedgeChirality(mol, centre);
+        }
+
+        // 2. Double bonds whose 2D geometry fixes cis/trans.
+        var ctx = { unspecified: unspecifiedDoubleBonds || {} };
+        var stereoBonds = [];
+        var endOf = {};          // atom id -> index into stereoBonds
+        for (i = 0; i < mol.bonds.length; i++) {
+            var info = Molecule.drawnDoubleBond(mol, mol.bonds[i], ctx);
+            if (!info.stereo) continue;
+            endOf[info.ends[0]] = stereoBonds.length;
+            endOf[info.ends[1]] = stereoBonds.length;
+            stereoBonds.push(info);
+        }
+        if (!stereoBonds.length) return;
+
+        // Which single bonds carry a mark: every bond joining two stereo
+        // double bonds (a polyene shares them), then, at each end still bare,
+        // every heavy substituent that is not on a wedge. Marking both
+        // substituents of a ring atom keeps the configuration when the SMILES
+        // writer turns one of the two ring bonds into a ring closure, as
+        // older SMILES readers take a mark only at one of the two digits.
+        // Failing those, one bond (H, or a wedge as a last resort).
+        var marked = [];     // { sub, bi, end }
+        var isMarked = {};
+        function mark(sub, bi, end) {
+            if (isMarked[sub.bond.id]) return;
+            isMarked[sub.bond.id] = true;
+            marked.push({ sub: sub, bi: bi, end: end });
+        }
+        for (i = 0; i < stereoBonds.length; i++) {
+            for (j = 0; j < 2; j++) {
+                stereoBonds[i].subs[j].forEach(function(sub) {
+                    if (sub.bond.stereoKind !== 'wedge' && (sub.id in endOf) && endOf[sub.id] !== i) mark(sub, i, j);
+                });
+            }
+        }
+        for (i = 0; i < stereoBonds.length; i++) {
+            for (j = 0; j < 2; j++) {
+                var subsJ = stereoBonds[i].subs[j];
+                if (subsJ.some(function(s) { return isMarked[s.bond.id]; })) continue;
+                var plain = subsJ.filter(function(s) { return s.heavy && s.bond.stereoKind !== 'wedge'; });
+                if (plain.length) {
+                    for (var pi = 0; pi < plain.length; pi++) mark(plain[pi], i, j);
+                    continue;
+                }
+                var pick = subsJ.slice().sort(function(s, t) {
+                    return ((s.bond.stereoKind === 'wedge') - (t.bond.stereoKind === 'wedge')) ||
+                           (t.heavy - s.heavy);
+                })[0];
+                mark(pick, i, j);
+            }
+        }
+
+        // Orientation of each double bond's marks: flip[i] = +1 or -1. A
+        // shared bond ties two double bonds together, so walk them breadth
+        // first and let the first double bond in each group set the sense.
+        var flip = [];
+        var links = stereoBonds.map(function() { return []; });
+        marked.forEach(function(m) {
+            var other = endOf[m.sub.id];
+            if (other === undefined || other === m.bi) return;
+            var otherEnd = stereoBonds[other].ends[0] === m.sub.id ? 0 : 1;
+            var back = null;
+            stereoBonds[other].subs[otherEnd].forEach(function(s) {
+                if (s.bond === m.sub.bond) back = s;
+            });
+            if (!back) return;
+            // The bond is "up" from one end exactly when it is "down" from the
+            // other, so flip[other] = -flip[bi] * side here * side there.
+            var sign = -m.sub.side * back.side;
+            links[m.bi].push({ to: other, sign: sign });
+            links[other].push({ to: m.bi, sign: sign });
+        });
+        for (i = 0; i < stereoBonds.length; i++) {
+            if (flip[i]) continue;
+            flip[i] = 1;
+            var queue = [i];
+            while (queue.length) {
+                var cur = queue.shift();
+                links[cur].forEach(function(l) {
+                    if (!flip[l.to]) { flip[l.to] = flip[cur] * l.sign; queue.push(l.to); }
+                });
+            }
+        }
+
+        // Write the marks: bond.stereo 1 ('/') means atom2 is up from atom1.
+        marked.forEach(function(m) {
+            var d = stereoBonds[m.bi].ends[m.end];
+            var up = flip[m.bi] * m.sub.side;          // +1: substituent drawn "up" from d
+            var bond = m.sub.bond;
+            if (bond.stereoKind === 'wedge' && bond.stereo) {
+                // The only bond at this end is a wedge. Its centre already has
+                // atom.chirality; keep the wedge for the drawing only.
+                bond.depictStereo = bond.stereo;
+                bond.depictStereoFromAtom = bond.atom1;
+                bond.depictStereoDrawn = true;
+            }
+            bond.stereo = (up * (bond.atom1 === d ? 1 : -1)) > 0 ? Molecule.STEREO_WEDGE : Molecule.STEREO_DASH;
+            bond.stereoKind = 'directional';
+        });
+    }
 
     // =========================================================================
     // MOL V2000 Parser
@@ -2609,6 +2909,7 @@
 
         // Atom block: lines 4 .. 4+nAtoms-1
         var atomIdxMap = {}; // 1-based index -> atom id
+        var statedValence = {}; // atom id -> valence from the vvv field
         var lineIdx = 4;
         for (var i = 0; i < nAtoms; i++) {
             if (lineIdx + i >= lines.length) break;
@@ -2645,15 +2946,26 @@
                 }
             }
 
+            // V2000 codes 1 through 5 mean H0 through H4; zero is unspecified.
+            var hCode = parseInt(aLine.substring(42, 45), 10);
+            if (hCode >= 1 && hCode <= 5) atom.hydrogens = hCode - 1;
+
             // Atom-atom mapping (columns 60-63, the mmm field)
             if (aLine.length >= 63) {
                 var aam = parseInt(aLine.substring(60, 63).trim(), 10) || 0;
                 if (aam > 0) atom.mapNumber = aam;
             }
+
+            // Valence (columns 49-51, the vvv field): 1-14, or 15 for zero.
+            if (aLine.length >= 51) {
+                var vvv = parseInt(aLine.substring(48, 51).trim(), 10) || 0;
+                if (vvv > 0 && vvv <= 15) statedValence[atom.id] = vvv === 15 ? 0 : vvv;
+            }
         }
 
         // Bond block: lines 4+nAtoms .. 4+nAtoms+nBonds-1
         lineIdx = 4 + nAtoms;
+        var unspecified = {};
         for (var i = 0; i < nBonds; i++) {
             if (lineIdx + i >= lines.length) break;
             var bLine = lines[lineIdx + i];
@@ -2670,9 +2982,15 @@
             var id2 = atomIdxMap[a2];
             if (id1 !== undefined && id2 !== undefined) {
                 var bond = mol.addBond(id1, id2, bondType);
+                if (bond && bt === 4) _markAromaticBond(mol, id1, id2);
                 if (bond) {
                     if (stereoCode === 1) bond.stereo = Molecule.STEREO_WEDGE;
                     else if (stereoCode === 6) bond.stereo = Molecule.STEREO_DASH;
+                    if (bond.stereo) bond.stereoKind = 'wedge';
+                    // 3 on a double bond (crossed) and 4 on a single bond
+                    // (wavy) leave the configuration unspecified.
+                    if ((stereoCode === 3 && bondType === Molecule.BOND_DOUBLE) ||
+                        (stereoCode === 4 && bondType === Molecule.BOND_SINGLE)) unspecified[bond.id] = true;
                 }
             }
         }
@@ -2683,6 +3001,18 @@
             var pLine = lines[i];
             if (pLine.indexOf('M  END') >= 0) break;
 
+            if (pLine.indexOf('A  ') === 0 && i + 1 < lines.length) {
+                // Atom alias: A  aaa, then the text. A plain 'R' becomes '*'.
+                var alId = atomIdxMap[parseInt(pLine.substring(3, 6).trim(), 10)];
+                var alAtom = alId !== undefined ? mol.getAtom(alId) : null;
+                if (lines[i + 1].indexOf('M  ') === 0) continue;   // no alias text
+                var alText = lines[++i].replace(/\s+$/, '');
+                if (alAtom && alText) {
+                    alAtom.alias = alText;
+                    if (alAtom.symbol === 'R') alAtom.symbol = '*';
+                }
+                continue;
+            }
             if (pLine.indexOf('M  CHG') === 0) {
                 var count = parseInt(pLine.substring(6, 9).trim(), 10) || 0;
                 for (var ci = 0; ci < count; ci++) {
@@ -2722,9 +3052,45 @@
                     }
                 }
             }
-            // Unknown M  XXX blocks (STY, SAL, ALS, RGP, ...) fall through
+            else if (pLine.indexOf('M  RGP') === 0 || pLine.indexOf('M  APO') === 0) {
+                // R-group label location (M  RGP aaa rrr) and R-group member
+                // attachment point (M  APO aaa vvv: 1, 2, or 3 = both).
+                var isRgp = pLine.indexOf('M  RGP') === 0;
+                var count = parseInt(pLine.substring(6, 9).trim(), 10) || 0;
+                for (var ci = 0; ci < count; ci++) {
+                    var off = 9 + ci * 8;
+                    var idx = parseInt(pLine.substring(off, off + 4).trim(), 10);
+                    var val = parseInt(pLine.substring(off + 4, off + 8).trim(), 10) || 0;
+                    var aid = atomIdxMap[idx];
+                    var a = aid !== undefined ? mol.getAtom(aid) : null;
+                    if (!a) continue;
+                    if (isRgp) {
+                        if (val >= 1 && val <= 32) { a.symbol = 'R#'; a.rgroup = val; }
+                    } else if (val >= 1 && val <= 3) {
+                        a.attachPoint = val;
+                    }
+                }
+            }
+            else if (pLine.indexOf('M  LOG') === 0) {
+                // R-group logic: M  LOG nn1 rrr iii hhh ooo (RGfile root).
+                var lgN = parseInt(pLine.substring(9, 13).trim(), 10);
+                if (lgN >= 1 && lgN <= 32) {
+                    mol.rgroupLogic = mol.rgroupLogic || {};
+                    mol.rgroupLogic[lgN] = {
+                        thenR: parseInt(pLine.substring(13, 17).trim(), 10) || 0,
+                        restH: (parseInt(pLine.substring(17, 21).trim(), 10) || 0) ? 1 : 0,
+                        occur: pLine.substring(21).trim() || '>0'
+                    };
+                }
+            }
+            // Unknown M  XXX blocks (STY, SAL, ALS, ...) fall through
             // and are silently skipped by the loop, per CTfile spec.
         }
+
+        _applyStatedValence(mol, statedValence);
+        // Wedges and 2D geometry -> @/@@ and / \ (after charges and radicals,
+        // which set the hydrogen counts the stereo frame depends on).
+        _perceiveMolfileStereo(mol, unspecified);
     };
 
     /**
@@ -2755,6 +3121,8 @@
      * @param {Molecule} mol    Target molecule to populate
      */
     MolEditor.prototype._parseMolV3000 = function(molText, mol) {
+        var v3Valence = {}; // atom id -> valence from VAL=
+
         // FIX: accept classic Mac (\r) line endings as well as \n and \r\n.
         var rawLines = molText.split(/\r\n|\r|\n/);
 
@@ -2782,10 +3150,55 @@
         var inAtomBlock = false;
         var inBondBlock = false;
         var atomIdxMap = {}; // V3000 idx -> atom id
+        var unspecified = {};
+        var rgroupBlock = 0;  // inside M  V30 BEGIN RGROUP n ... END RGROUP
+        var members = [];     // { n, lines } member CTABs of R-group n
+        var memberLines = null;
 
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i];
 
+            // R-group definitions follow the root CTAB. Each member CTAB is
+            // collected and read after the root, as a fragment tagged with
+            // its R number; it is never merged into the root structure.
+            var rgBegin = line.match(/^M  V30 BEGIN RGROUP\s+(\d+)/);
+            if (rgBegin) { rgroupBlock = parseInt(rgBegin[1], 10) || -1; continue; }
+            if (rgroupBlock) {
+                if (line.indexOf('M  V30 END RGROUP') === 0) { rgroupBlock = 0; continue; }
+                var rl = line.match(/^M  V30 RLOGIC\s+(-?\d+)\s+(-?\d+)\s*(.*)$/);
+                if (rl && rgroupBlock > 0) {
+                    mol.rgroupLogic = mol.rgroupLogic || {};
+                    mol.rgroupLogic[rgroupBlock] = { thenR: parseInt(rl[1], 10) || 0,
+                        restH: parseInt(rl[2], 10) ? 1 : 0, occur: rl[3].trim() || '>0' };
+                    continue;
+                }
+                if (line.indexOf('M  V30 BEGIN CTAB') === 0) { memberLines = [line]; continue; }
+                if (memberLines) {
+                    memberLines.push(line);
+                    if (line.indexOf('M  V30 END CTAB') === 0) {
+                        if (rgroupBlock > 0) members.push({ n: rgroupBlock, lines: memberLines });
+                        memberLines = null;
+                    }
+                }
+                continue;
+            }
+
+            // A one-atom superatom group carries an atom's alias (V3000 has
+            // no alias record): M  V30 k SUP 0 ATOMS=(1 a) LABEL=text.
+            var supM = line.match(/^M  V30 \d+ SUP \d+ /);
+            if (supM) {
+                var sf = _v30Fields(line.substring(7)), supAtoms = [], supLabel = '';
+                for (var sfi = 3; sfi < sf.length; sfi++) {
+                    if (sf[sfi].indexOf('ATOMS=') === 0) supAtoms = _v30List(sf[sfi].substring(6));
+                    else if (sf[sfi].indexOf('LABEL=') === 0) supLabel = sf[sfi].substring(6).replace(/^"(.*)"$/, '$1').replace(/""/g, '"');
+                }
+                var supAtom = supAtoms.length === 1 ? mol.getAtom(atomIdxMap[supAtoms[0]]) : null;
+                if (supAtom && supLabel) {
+                    supAtom.alias = supLabel;
+                    if (supAtom.symbol === 'R') supAtom.symbol = '*';
+                }
+                continue;
+            }
             if (line.indexOf('M  V30 BEGIN ATOM') >= 0) { inAtomBlock = true; continue; }
             if (line.indexOf('M  V30 END ATOM') >= 0)   { inAtomBlock = false; continue; }
             if (line.indexOf('M  V30 BEGIN BOND') >= 0) { inBondBlock = true; continue; }
@@ -2793,7 +3206,7 @@
 
             if (inAtomBlock && line.indexOf('M  V30 ') === 0) {
                 // M  V30 idx type x y z aamap [keyword=value ...]
-                var parts = line.substring(7).trim().split(/\s+/);
+                var parts = _v30Fields(line.substring(7));
                 if (parts.length < 5) continue;
                 var idx = parseInt(parts[0], 10);
                 var sym = parts[1];
@@ -2825,13 +3238,32 @@
                         atom.isotope = parseInt(prop.substring(5), 10) || 0;
                     } else if (prop.indexOf('AAM=') === 0) {
                         atom.mapNumber = parseInt(prop.substring(4), 10) || 0;
+                    } else if (prop.indexOf('HCOUNT=') === 0) {
+                        var count = parseInt(prop.substring(7), 10);
+                        if (count === -1 || (count >= 1 && count <= 4)) atom.hydrogens = count === -1 ? 0 : count;
+                    } else if (prop.indexOf('VAL=') === 0) {
+                        // Valence: bonds plus hydrogens; -1 means zero.
+                        var v3val = parseInt(prop.substring(4), 10) || 0;
+                        if (v3val === -1 || v3val > 0) v3Valence[atom.id] = v3val === -1 ? 0 : v3val;
                     } else if (prop.indexOf('RAD=') === 0) {
                         // FIX: V3000 RAD= per-atom radical multiplicity.
                         // 1=singlet, 2=doublet, 3=triplet (CTfile spec).
                         atom.radical = parseInt(prop.substring(4), 10) || 0;
                     } else if (prop.indexOf('ATTCHPT=') === 0) {
-                        // Legacy: treat ATTCHPT as AAM for backward compatibility
-                        atom.mapNumber = parseInt(prop.substring(8), 10) || 0;
+                        // R-group member attachment point: 1 first, 2 second,
+                        // -1 both (CTfile). The first BIME release wrote atom
+                        // maps under this keyword; any other value is read
+                        // that way so those files still load.
+                        var apv = parseInt(prop.substring(8), 10) || 0;
+                        if (apv === -1) atom.attachPoint = 3;
+                        else if (apv === 1 || apv === 2) atom.attachPoint = apv;
+                        else if (apv > 2) atom.mapNumber = apv;
+                    } else if (prop.indexOf('RGROUPS=') === 0) {
+                        var rgv = _v30List(prop.substring(8));
+                        if (rgv.length && rgv[0] >= 1 && rgv[0] <= 32) {
+                            atom.symbol = 'R#';
+                            atom.rgroup = rgv[0];
+                        }
                     }
                     // Unknown V3000 atom keywords are ignored silently per spec.
                 }
@@ -2839,7 +3271,7 @@
 
             if (inBondBlock && line.indexOf('M  V30 ') === 0) {
                 // M  V30 idx type atom1 atom2 [props...]
-                var parts = line.substring(7).trim().split(/\s+/);
+                var parts = _v30Fields(line.substring(7));
                 if (parts.length < 4) continue;
                 var bt = parseInt(parts[1], 10) || 1;
                 var a1 = parseInt(parts[2], 10);
@@ -2850,6 +3282,7 @@
                 var id2 = atomIdxMap[a2];
                 if (id1 !== undefined && id2 !== undefined) {
                     var bond = mol.addBond(id1, id2, bondType);
+                    if (bond && bt === 4) _markAromaticBond(mol, id1, id2);
                     // Parse optional bond properties
                     for (var pi = 4; pi < parts.length; pi++) {
                         var prop = parts[pi];
@@ -2858,13 +3291,125 @@
                             if (bond) {
                                 if (cfg === 1) bond.stereo = Molecule.STEREO_WEDGE;
                                 else if (cfg === 3) bond.stereo = Molecule.STEREO_DASH;
+                                if (bond.stereo) bond.stereoKind = 'wedge';
+                                // CFG=2: wavy single bond or crossed double bond.
+                                if (cfg === 2) unspecified[bond.id] = true;
                             }
+                        } else if (prop.indexOf('ENDPTS=') === 0 && bond) {
+                            // Multi-centre bond: the endpoint atoms the
+                            // substituent may be attached to.
+                            var ends = [];
+                            var ev = _v30List(prop.substring(7));
+                            for (var ei = 0; ei < ev.length; ei++) {
+                                if (atomIdxMap[ev[ei]] !== undefined) ends.push(atomIdxMap[ev[ei]]);
+                            }
+                            if (ends.length) {
+                                bond.endpoints = ends;
+                                if (!bond.attach) bond.attach = 'ANY';
+                            }
+                        } else if (prop.indexOf('ATTACH=') === 0 && bond) {
+                            var att = prop.substring(7).toUpperCase();
+                            if (att === 'ALL' || att === 'ANY') bond.attach = att;
                         }
                     }
                 }
             }
         }
+
+        _applyStatedValence(mol, v3Valence);
+        _perceiveMolfileStereo(mol, unspecified);
+
+        for (var mbi = 0; mbi < members.length; mbi++) {
+            var memberMol = new Molecule();
+            this._parseMolV3000('\n\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\n' +
+                members[mbi].lines.join('\n') + '\nM  END', memberMol);
+            this._addRgroupMember(mol, memberMol, members[mbi].n);
+        }
     };
+
+    // Copy a member fragment read from a file into mol, tagged as a member
+    // of R-group n, at the coordinates the file gave it.
+    MolEditor.prototype._addRgroupMember = function(mol, memberMol, n) {
+        var before = mol.atoms.length;
+        this._copyMolInto(mol, memberMol, 0, 0);
+        for (var i = before; i < mol.atoms.length; i++) mol.atoms[i].rgroupMember = n;
+    };
+
+    // V2000 RGfile: $MDL, $HDR (molfile header), the root $CTAB, then per
+    // R-group a $RGP block of member $CTABs.
+    MolEditor.prototype._parseRgfile = function(text, mol) {
+        var lines = text.split(/\r\n|\r|\n/);
+        var header = ['', '', ''];
+        var i = 0, n = 0;
+        function block(from) {
+            var out = [];
+            for (var k = from; k < lines.length; k++) {
+                if (lines[k].indexOf('$END CTAB') === 0) return { lines: out, end: k };
+                out.push(lines[k]);
+            }
+            return { lines: out, end: lines.length };
+        }
+        for (i = 0; i < lines.length; i++) {
+            var ln = lines[i];
+            if (ln.indexOf('$HDR') === 0) {
+                header = [lines[i + 1] || '', lines[i + 2] || '', lines[i + 3] || ''];
+                i += 3;
+            } else if (ln.indexOf('$RGP') === 0) {
+                n = parseInt((lines[i + 1] || '').trim(), 10) || 0;
+                i += 1;
+            } else if (ln.indexOf('$END RGP') === 0) {
+                n = 0;
+            } else if (ln.indexOf('$CTAB') === 0) {
+                var b = block(i + 1);
+                var body = b.lines.join('\n');
+                var isV3 = body.indexOf('V3000') >= 0;
+                if (!n) {
+                    var rootText = header.join('\n') + '\n' + body;
+                    if (isV3) this._parseMolV3000(rootText, mol); else this._parseMolV2000(rootText, mol);
+                } else if (n >= 1 && n <= 32) {
+                    var member = new Molecule();
+                    var memberText = '\n\n\n' + body;
+                    if (isV3) this._parseMolV3000(memberText, member); else this._parseMolV2000(memberText, member);
+                    this._addRgroupMember(mol, member, n);
+                }
+                i = b.end;
+            }
+        }
+    };
+
+    // V3000 record fields: whitespace separated, but a parenthesised list
+    // (ENDPTS=(3 1 2 3)) or a double-quoted string is one field.
+    function _v30Fields(text) {
+        var out = [], cur = '', depth = 0, quoted = false;
+        for (var i = 0; i < text.length; i++) {
+            var ch = text.charAt(i);
+            if (quoted) {
+                cur += ch;
+                if (ch === '"') quoted = false;
+                continue;
+            }
+            if (ch === '"') { quoted = true; cur += ch; continue; }
+            if (ch === '(') depth++;
+            if (ch === ')' && depth > 0) depth--;
+            if (/\s/.test(ch) && depth === 0) {
+                if (cur) { out.push(cur); cur = ''; }
+                continue;
+            }
+            cur += ch;
+        }
+        if (cur) out.push(cur);
+        return out;
+    }
+
+    // "(3 1 2 3)" -> [1, 2, 3]: the count first, then the values.
+    function _v30List(text) {
+        var m = String(text).match(/^\(([^)]*)\)/);
+        if (!m) return [];
+        var nums = m[1].trim().split(/\s+/).map(function(v) { return parseInt(v, 10); });
+        var n = nums.shift();
+        nums = nums.filter(function(v) { return !isNaN(v); });
+        return (n > 0) ? nums.slice(0, n) : [];
+    }
 
     // =========================================================================
     // RXN File Parser
@@ -2879,12 +3424,18 @@
      *   [name line]
      *   [program line]
      *   [comment line]
-     *   rrrppp        (counts: reactants, products)
+     *   rrrpppaaa     (counts: reactants, products, optional agents)
      *   $MOL
      *   [MOL block 1 - reactant]
      *   ...
      *   $MOL
      *   [MOL block N - product]
+     *   $MOL
+     *   [agent blocks, if any, come last]
+     *
+     * The editor draws reactants and products. Agents (catalysts, solvents)
+     * have no place on its canvas, so they are not drawn; their names, when
+     * the blocks carry one, are written above the arrow.
      *
      * @param {string} rxnText  The full RXN file text
      */
@@ -2917,24 +3468,28 @@
         var countsIdx = headerIdx + 4;
         if (countsIdx >= lines.length) return;
         var countsLine = lines[countsIdx].trim();
-        var nReactants, nProducts;
+        var nReactants, nProducts, nAgents;
         if (rxnIsV3000) {
             // FIX: V3000 RXN uses a free-format counts line that begins with
             //      'M  V30 COUNTS nR nP [nA]' — fall back to whitespace split.
-            var m3 = countsLine.match(/COUNTS\s+(\d+)\s+(\d+)/);
+            var m3 = countsLine.match(/COUNTS\s+(\d+)\s+(\d+)(?:\s+(\d+))?/);
             if (m3) {
                 nReactants = parseInt(m3[1], 10) || 0;
                 nProducts  = parseInt(m3[2], 10) || 0;
+                nAgents    = parseInt(m3[3], 10) || 0;
             } else {
                 // Try whitespace-separated counts on a bare line
                 var partsC = countsLine.split(/\s+/);
                 nReactants = parseInt(partsC[0], 10) || 0;
                 nProducts  = parseInt(partsC[1], 10) || 0;
+                nAgents    = parseInt(partsC[2], 10) || 0;
             }
         } else {
-            nReactants = parseInt(countsLine.substring(0, 3).trim(), 10) || 0;
-            nProducts  = parseInt(countsLine.substring(3, 6).trim(), 10) || 0;
-            // Note: the optional nAgents (cols 6-9) is intentionally ignored.
+            // Read the counts from the untrimmed line: they are fixed-width.
+            var countsRaw = lines[countsIdx];
+            nReactants = parseInt(countsRaw.substring(0, 3).trim(), 10) || 0;
+            nProducts  = parseInt(countsRaw.substring(3, 6).trim(), 10) || 0;
+            nAgents    = parseInt(countsRaw.substring(6, 9).trim(), 10) || 0;
         }
 
         // Extract $MOL blocks.  FIX: $MOL marker must start at column 0 to
@@ -2953,84 +3508,55 @@
         if (blockStart >= 0) {
             molBlocks.push(lines.slice(blockStart + 1).join('\n'));
         }
+        // A V3000 RXN (as standard desktop editors write it) has no $MOL
+        // blocks: each molecule is a CTAB inside a REACTANT, PRODUCT or AGENT
+        // section. Wrap each CTAB as a V3000 molfile for the molfile reader.
+        if (rxnIsV3000 && molBlocks.length === 0) {
+            var roles = { REACTANT: [], PRODUCT: [], AGENT: [] }, role = null, ctab = null;
+            for (var k = countsIdx + 1; k < lines.length; k++) {
+                var ln = lines[k];
+                if (ctab) {
+                    ctab.push(ln);
+                    if (ln.indexOf('M  V30 END CTAB') === 0) { roles[role].push(ctab); ctab = null; }
+                    continue;
+                }
+                var section = /^M  V30 (BEGIN|END) (REACTANT|PRODUCT|AGENT)\b/.exec(ln);
+                if (section) { role = section[1] === 'BEGIN' ? section[2] : null; continue; }
+                if (role && ln.indexOf('M  V30 BEGIN CTAB') === 0) ctab = [ln];
+            }
+            var asMolfile = function(c) {
+                return '\n  BIME\n\n  0  0  0     0  0            999 V3000\n' + c.join('\n') + '\nM  END';
+            };
+            molBlocks = roles.REACTANT.concat(roles.PRODUCT, roles.AGENT).map(asMolfile);
+            nReactants = roles.REACTANT.length;
+            nProducts = roles.PRODUCT.length;
+            nAgents = roles.AGENT.length;
+        }
 
-        // Parse each MOL block into temporary molecules
-        var BOND_LENGTH = Molecule.BOND_LENGTH;
-        var FRAG_GAP  = BOND_LENGTH * 1.5;
-        var ARROW_PAD = BOND_LENGTH * 1.2;
-        var ARROW_LEN = BOND_LENGTH * 3;
-        var PLUS_WIDTH = BOND_LENGTH * 0.6;
-
-        var reactantMols = [];
-        var productMols = [];
-
-        for (var mi = 0; mi < molBlocks.length; mi++) {
+        // Read each molecule, keeping its own drawing, then lay the scheme
+        // out: reactants, the arrow with the agents above it, products. An
+        // agent block with no atoms (a named solvent or catalyst) becomes the
+        // arrow's text.
+        var self = this;
+        var groups = { reactants: [], agents: [], products: [] };
+        var agentNames = [];
+        for (var mi = 0; mi < molBlocks.length && mi < nReactants + nProducts + nAgents; mi++) {
             var tmpMol = new Molecule();
             if (molBlocks[mi].indexOf('V3000') >= 0) {
                 this._parseMolV3000(molBlocks[mi], tmpMol);
             } else {
                 this._parseMolV2000(molBlocks[mi], tmpMol);
             }
-            if (mi < nReactants) {
-                reactantMols.push(tmpMol);
-            } else {
-                productMols.push(tmpMol);
+            var role = mi < nReactants ? 'reactants' : (mi < nReactants + nProducts ? 'products' : 'agents');
+            if (role === 'agents' && tmpMol.atoms.length === 0) {
+                if (tmpMol.name && tmpMol.name.trim()) agentNames.push(tmpMol.name.trim());
+                continue;
             }
+            var first = mol.atoms.length;
+            self._copyMolInto(mol, tmpMol, 0, 0);
+            groups[role].push(mol.atoms.slice(first).map(function(a) { return a.id; }));
         }
-
-        // Layout reactants and products with arrow
-        var globalMinY = Infinity, globalMaxY = -Infinity;
-        var allMols = reactantMols.concat(productMols);
-        for (var mi = 0; mi < allMols.length; mi++) {
-            var b = allMols[mi].getBounds();
-            if (b.y < globalMinY) globalMinY = b.y;
-            if (b.y + b.h > globalMaxY) globalMaxY = b.y + b.h;
-        }
-        var globalCentreY = (globalMinY + globalMaxY) / 2;
-
-        var cursorX = 0;
-        var plusPositions = [];
-
-        // Place reactants
-        for (var ri = 0; ri < reactantMols.length; ri++) {
-            var rBounds = reactantMols[ri].getBounds();
-            var fragCentreY = rBounds.y + rBounds.h / 2;
-            var shiftX = cursorX - rBounds.x;
-            var shiftY = globalCentreY - fragCentreY;
-            this._copyMolInto(mol, reactantMols[ri], shiftX, shiftY);
-            cursorX += rBounds.w + FRAG_GAP;
-            if (ri < reactantMols.length - 1) {
-                plusPositions.push({ x: cursorX - FRAG_GAP / 2, y: globalCentreY });
-                cursorX += PLUS_WIDTH;
-            }
-        }
-
-        // Arrow
-        var arrowX1 = cursorX + ARROW_PAD;
-        var arrowX2 = arrowX1 + ARROW_LEN;
-        mol.reactionArrow = {
-            x1: arrowX1, y1: globalCentreY,
-            x2: arrowX2, y2: globalCentreY,
-            type: 'forward',
-            conditions: ''
-        };
-
-        // Place products
-        cursorX = arrowX2 + ARROW_PAD;
-        for (var pi = 0; pi < productMols.length; pi++) {
-            var pBounds = productMols[pi].getBounds();
-            var fragCentreY = pBounds.y + pBounds.h / 2;
-            var shiftX = cursorX - pBounds.x;
-            var shiftY = globalCentreY - fragCentreY;
-            this._copyMolInto(mol, productMols[pi], shiftX, shiftY);
-            cursorX += pBounds.w + FRAG_GAP;
-            if (pi < productMols.length - 1) {
-                plusPositions.push({ x: cursorX - FRAG_GAP / 2, y: globalCentreY });
-                cursorX += PLUS_WIDTH;
-            }
-        }
-
-        mol.reactionPlusSigns = plusPositions;
+        mol.packReaction(groups, { conditions: agentNames.join(', ') });
     };
 
     /**
@@ -3048,12 +3574,32 @@
             newAtom.hydrogens = a.hydrogens;
             newAtom.aromatic  = a.aromatic;
             newAtom.chirality = a.chirality;
+            newAtom.radical   = a.radical || 0;
+            newAtom.rgroup    = a.rgroup || 0;
+            newAtom.attachPoint = a.attachPoint || 0;
+            newAtom.rgroupMember = a.rgroupMember || 0;
+            newAtom.alias = a.alias || '';
             idMap[a.id] = newAtom.id;
         }
+        // Bonds go in the source order, so each atom keeps its neighbour order
+        // and the @/@@ read from the molfile keeps its meaning.
         for (var i = 0; i < srcMol.bonds.length; i++) {
             var b = srcMol.bonds[i];
             var bond = destMol.addBond(idMap[b.atom1], idMap[b.atom2], b.type);
-            if (bond) bond.stereo = b.stereo;
+            if (bond) {
+                bond.stereo = b.stereo;
+                bond.stereoKind = b.stereoKind || '';
+                if (b.depictStereo) {
+                    bond.depictStereo = b.depictStereo;
+                    bond.depictStereoFromAtom = idMap[b.depictStereoFromAtom];
+                    bond.depictStereoDrawn = !!b.depictStereoDrawn;
+                }
+                if (b.endpoints && b.endpoints.length) {
+                    bond.endpoints = b.endpoints.map(function(id) { return idMap[id]; })
+                        .filter(function(id) { return id !== undefined; });
+                    bond.attach = b.attach || 'ANY';
+                }
+            }
         }
     };
 
@@ -3075,7 +3621,12 @@
         var parts = optString.split(/[,\s]+/);
         for (var i = 0; i < parts.length; i++) {
             var opt = parts[i].trim().toLowerCase();
-            if (opt.indexOf('no') === 0) {
+            // name=number sets a number (minsubfragsize=2); a bare name sets
+            // the option on, and a 'no' prefix turns it off.
+            var kv = opt.match(/^([a-z][a-z0-9_]*)=(\d+)$/);
+            if (kv) {
+                this._options[kv[1]] = parseInt(kv[2], 10);
+            } else if (opt.indexOf('no') === 0) {
                 this._options[opt.substring(2)] = false;
             } else {
                 this._options[opt] = true;
@@ -3102,10 +3653,7 @@
 
     MolEditor.prototype.repaint = function() { this.render(); };
 
-    /**
-     * Re-run the 2D layout algorithm on the current molecule.
-     * Useful after manual edits that create overlapping atoms.
-     */
+    /** Fallback for builds without the layout quality module. */
     function countAutoLayoutCrossings(mol) {
         var crossings = 0;
         for (var bi = 0; bi < mol.bonds.length; bi++) {
@@ -3131,28 +3679,7 @@
         return crossings;
     }
 
-    function scoreAutoLayoutCandidate(mol) {
-        var q = null;
-        if (typeof Layout !== 'undefined' && Layout.quality) {
-            try { q = Layout.quality(mol); } catch (e) { q = null; }
-        }
-        var crossings = q && typeof q.crossings === 'number'
-            ? q.crossings
-            : countAutoLayoutCrossings(mol);
-        var penalty = q && typeof q.penalty === 'number'
-            ? q.penalty
-            : crossings * 100;
-        var hardFailures = q && typeof q.hardFailures === 'number'
-            ? q.hardFailures
-            : 0;
-        return {
-            score: penalty + hardFailures * 1000,
-            crossings: crossings,
-            hardFailures: hardFailures
-        };
-    }
-
-    MolEditor.prototype._layoutAttempt = 0;
+    /** Regenerate coordinates and preserve each reaction component's centre. */
     MolEditor.prototype._autoLayout = function() {
         if (this.molecule.isEmpty()) return;
         this.saveHistory();
@@ -3164,55 +3691,49 @@
         }
 
         var mol = this.molecule;
-        var self = this;
-        var attempts = 3;
-        var bestCoords = null;
-        var bestScore = Infinity;
-        var bestCrossings = 999999;
-        var bestHardFailures = 999999;
+        // Wedges read from a molfile fit the old coordinates. Their centres
+        // carry @/@@ from when the file was read, and the layout draws new
+        // wedges from those, so drop the old ones rather than show both.
+        mol.bonds.forEach(function(b) {
+            var centre = b.stereoKind === 'wedge' && b.stereo ? mol.getAtom(b.atom1) : null;
+            if (centre && centre.chirality) { b.stereo = 0; b.stereoKind = ''; }
+        });
+        // A reaction's sides are defined by component positions relative to
+        // its arrow. Keep each component centred where it started when the
+        // layout engine repacks the disconnected fragments.
+        var reactionCentres = mol.reactionArrow ? mol.getComponents().map(function(ids) {
+            var x = 0, y = 0;
+            ids.forEach(function(id) { var atom = mol.getAtom(id); x += atom.x; y += atom.y; });
+            return { ids: ids, x: x / ids.length, y: y / ids.length };
+        }) : null;
+        Layout.layout(mol);
+        if (reactionCentres) reactionCentres.forEach(function(component) {
+            var x = 0, y = 0;
+            component.ids.forEach(function(id) { var atom = mol.getAtom(id); x += atom.x; y += atom.y; });
+            var dx = component.x - x / component.ids.length;
+            var dy = component.y - y / component.ids.length;
+            component.ids.forEach(function(id) { var atom = mol.getAtom(id); atom.x += dx; atom.y += dy; });
+        });
 
-        // Try multiple deterministic seeds, keep the best shared quality score.
-        for (var attempt = 0; attempt < attempts; attempt++) {
-            // Reset coords with a tiny deterministic perturbation for variety.
-            var seed = ++self._layoutAttempt;
-            for (var i = 0; i < mol.atoms.length; i++) {
-                // Deterministic pseudo-random offset based on seed + atom index
-                var hash = ((seed * 2654435761 + i * 40503) >>> 0) & 0xFFFF;
-                mol.atoms[i].x = (hash & 0xFF) * 0.01 - 1.28;
-                mol.atoms[i].y = ((hash >> 8) & 0xFF) * 0.01 - 1.28;
-            }
 
-            Layout.layout(mol);
+        // A position-variation substituent is laid out as its own fragment;
+        // put it back beside the atoms it may attach to.
+        if (mol.multicentreBonds && mol.multicentreBonds().length) {
+            mol.placeMulticentreSubstituents();
+        }
+        _refreshDepictedWedges(mol);
 
-            var score = scoreAutoLayoutCandidate(mol);
-
-            if (score.score < bestScore ||
-                (score.score === bestScore && score.crossings < bestCrossings)) {
-                bestScore = score.score;
-                bestCrossings = score.crossings;
-                bestHardFailures = score.hardFailures;
-                bestCoords = [];
-                for (var ai = 0; ai < mol.atoms.length; ai++) {
-                    bestCoords.push({ x: mol.atoms[ai].x, y: mol.atoms[ai].y });
-                }
-            }
-
-            if (bestScore === 0 && bestCrossings === 0) break;
+        if (reactionCentres && typeof mol.computeReactionPlusSigns === 'function') {
+            mol.reactionPlusSigns = mol.computeReactionPlusSigns(mol.reactionArrow);
         }
 
-        // Apply the best layout
-        if (bestCoords) {
-            for (var ai = 0; ai < mol.atoms.length; ai++) {
-                mol.atoms[ai].x = bestCoords[ai].x;
-                mol.atoms[ai].y = bestCoords[ai].y;
-            }
-        }
-
-        this.renderer.centerMolecule();
+        this.renderer.centerMolecule(mol.reactionArrow ? undefined : this.renderer.scale);
         this.render();
-        var note = bestHardFailures > 0
-            ? ' (' + bestHardFailures + ' quality warnings)'
-            : (bestCrossings > 0 ? ' (' + bestCrossings + ' crossings)' : '');
+        var quality = Layout.quality ? Layout.quality(mol) : {};
+        var crossings = typeof quality.crossings === 'number' ? quality.crossings : countAutoLayoutCrossings(mol);
+        var note = quality.hardFailures > 0
+            ? ' (' + quality.hardFailures + ' quality warnings)'
+            : (crossings > 0 ? ' (' + crossings + ' crossings)' : '');
         this.showInfo('Layout applied' + note + ' — Ctrl+Z to undo');
         this._fireCallback('AfterStructureModified');
     };
@@ -3222,15 +3743,7 @@
      */
     MolEditor.prototype._zoomToFit = function() {
         if (this.molecule.isEmpty()) return;
-        var bounds = this.molecule.getBounds();
-        if (bounds.w < 1 && bounds.h < 1) return;
-        var padX = 60, padY = 60;
-        var scaleX = (this.renderer.width - padX) / (bounds.w || 1);
-        var scaleY = (this.renderer.height - padY) / (bounds.h || 1);
-        this.renderer.scale = Math.min(scaleX, scaleY, 3); // cap at 3x
-        this.renderer.scale = Math.max(this.renderer.scale, 0.2); // min 0.2x
-        this.renderer.offsetX = (this.renderer.width / this.renderer.scale - bounds.w) / 2 - bounds.x;
-        this.renderer.offsetY = (this.renderer.height / this.renderer.scale - bounds.h) / 2 - bounds.y;
+        this.renderer.centerMolecule(3);
         this.render();
         this.showInfo('Zoom: ' + Math.round(this.renderer.scale * 100) + '%');
     };
@@ -3504,7 +4017,7 @@
             }
         }
         this.molecule.isQuery = true;
-        this.renderer.centerMolecule();
+        this.renderer.centerMolecule(1);
         this.changed();
     };
 
@@ -3802,16 +4315,23 @@
         var t0 = Date.now();
         var result;
         try {
-            result = RDT.mapReaction(this.molecule, { timeoutMs: 10000 });
+            var candidate = this.molecule.clone({ preserveIds: true });
+            result = RDT.mapReaction(candidate, { timeoutMs: 10000, canonical: true });
         } catch (e) {
             // v1.4.1 (bug-fix #1): bail BEFORE saveHistory so a failed AAM
             // doesn't leave a no-op snapshot atop the undo stack.
             this.showInfo('Auto-map failed: ' + (e.message || e));
             return;
         }
-        // Only commit a history entry once we have a real mapping result —
-        // moves the undo cost off the failure path.
+        if (!result || result.status !== 'mapped') {
+            var reason = result && result.warnings && result.warnings.join('; ');
+            this.showInfo('Auto-map: ' + (reason || 'no mapping found'));
+            return;
+        }
         this.saveHistory();
+        this.molecule.atoms.forEach(function(atom) {
+            atom.mapNumber = candidate.getAtom(atom.id).mapNumber;
+        });
         var elapsed = Date.now() - t0;
         // v1.4.1 (bug-fix #3): clear stale halo caches BEFORE writing new
         // ones, so a fallback path doesn't leave the previous run's state
@@ -3904,12 +4424,14 @@
         this.renderer.componentPairs = rendererPairs;
         this.renderer.showComponentPairs = true;
         // v2.0.63: forward the AAM bondChanges array onto the renderer so
-        // the RC/BC toggles have data to draw. The bondChanges array is
-        // already in the right shape ({kind, atom1, atom2, ...}) per
-        // RDT.annotateBondChanges; we just hand the reference over and
-        // let the renderer decide whether to paint via showReactionCenter
-        // / showBondChanges.
+        // the RC/BC toggles have data to draw ({type, reactantBond,
+        // productBond, atoms} per RDT.annotateBondChanges; the renderer reads
+        // that shape). It paints them when showReactionCenter /
+        // showBondChanges is on.
         this.renderer.bondChanges = (result && result.bondChanges) || [];
+        // Fingerprint the bonds, so the changes are not drawn (or exported)
+        // once the structure is edited.
+        this.renderer.bondChangesKey = Renderer.bondKey(this.molecule);
         // Sync the toolbar pair-toggle and colors-toggle button states.
         var ppBtn = this._toolbarButtons && this._toolbarButtons['togglepairs'];
         if (ppBtn) { ppBtn.style.opacity = '1'; }
@@ -4015,6 +4537,23 @@
         this.render();
         return this.renderer.showMappedAtoms;
     };
+    /**
+     * Set the colours and text the canvas, and the images saved from it, are
+     * drawn with: any subset of Molecule.DRAW_STYLE, such as
+     * { atoms: { O: '#c00000' }, cleaved: '#ff0000', fontFamily: 'Arial',
+     * fontSize: 15 }. Null restores the defaults. Returns the style in use.
+     */
+    MolEditor.prototype.setStyle = function(overrides) {
+        var st = this.renderer.setStyle(overrides);
+        this.render();
+        return st;
+    };
+
+    /** The style the canvas is drawn with (a copy). */
+    MolEditor.prototype.getStyle = function() {
+        return Molecule.drawStyle(this.renderer.styleOverrides);
+    };
+
     /**
      * v2.0.63: set a custom colour for atoms matched by either element
      * symbol ('C', 'N', 'O', …) or by mapNumber as a string ('1', '2', …).
@@ -4317,7 +4856,7 @@
 
         if (format === 'svg') {
             if (typeof ImageExport !== 'undefined') {
-                var svg = ImageExport.toSVG(this.molecule, this._exportOptions());
+                var svg = this._imageSvg(false);
                 ImageExport.downloadSVG(svg, name);
                 this.showInfo('Downloaded ' + name);
             } else {
@@ -4328,7 +4867,7 @@
                 var opts = this._exportOptions();
                 opts.scale = 2;
                 this.showInfo('Exporting MCS PNG...');
-                ImageExport.toPNG(this.molecule, opts).then(function(blob) {
+                ImageExport.toPNG(this._displayMoleculeForExport(), opts).then(function(blob) {
                     ImageExport.downloadPNG(blob, name);
                     self.showInfo('Downloaded ' + name + ' (2x)');
                 }).catch(function(err) {
@@ -4581,18 +5120,41 @@
      * Get default export options based on current editor state.
      */
     MolEditor.prototype._exportOptions = function() {
+        var r = this.renderer;
         return {
-            width: this.renderer.width || 500,
-            height: this.renderer.height || 400,
+            width: r.width || 500,
+            height: r.height || 400,
             title: this.moleculeName || '',
-            showHydrogens: this.renderer.showHydrogens,
-            watermark: true
+            showHydrogens: r.showHydrogens,
+            // The image shows what the canvas shows: ring style, map numbers
+            // and the atom-mapping overlays that are switched on.
+            showAromaticCircles: r.aromaticStyle !== 'kekule',
+            showMapNumbers: r.showMapNumbers !== false,
+            componentPairs: r.showComponentPairs !== false ? (r.componentPairs || []) : [],
+            colorAtoms: r.colorAtoms !== false,
+            showMappedAtoms: !!r.showMappedAtoms,
+            bondChanges: r.liveBondChanges ? r.liveBondChanges() : (r.bondChanges || []),
+            style: r.styleOverrides || undefined,
+            showBondChanges: !!r.showBondChanges,
+            showReactionCenter: !!r.showReactionCenter,
+            // The export stamp's footer names BIME; the older corner text is only
+            // drawn when the stamp is not loaded.
+            watermark: !(typeof ExportStamp !== 'undefined' && ExportStamp.stampSvg),
+            // PNG images carry the same mark as SVG exports: ImageExport.toPNG
+            // stamps the SVG with this before rasterising it.
+            transformSvg: (typeof ExportStamp !== 'undefined' && ExportStamp.stampSvg) ?
+                function(svg) { return ExportStamp.stampSvg(svg); } : null
         };
     };
 
-    /**
-     * Export SVG using ImageExport for standalone, publication-quality output.
-     */
+    MolEditor.prototype._imageSvg = function(print) {
+        var opts = this._exportOptions();
+        var display = this._displayMoleculeForExport();
+        var svg = print ? ImageExport.toPrintSVG(display, opts) : ImageExport.toSVG(display, opts);
+        return opts.transformSvg ? opts.transformSvg(svg) : svg;
+    };
+
+    /** Download the drawing with the same overlays as Save. */
     MolEditor.prototype._exportSVGWithImageExport = function() {
         if (typeof ImageExport === 'undefined') {
             this.downloadSVG('molecule.svg');
@@ -4602,7 +5164,7 @@
             this.showInfo('No molecule to export');
             return;
         }
-        var svg = ImageExport.toSVG(this.molecule, this._exportOptions());
+        var svg = this._imageSvg(false);
         var name = this._exportFilename('svg');
         ImageExport.downloadSVG(svg, name);
         this.showInfo('Downloaded ' + name);
@@ -4625,7 +5187,7 @@
         opts.scale = 2;
         var name = self._exportFilename('png');
         self.showInfo('Exporting PNG...');
-        ImageExport.toPNG(self.molecule, opts).then(function(blob) {
+        ImageExport.toPNG(self._displayMoleculeForExport(), opts).then(function(blob) {
             ImageExport.downloadPNG(blob, name);
             self.showInfo('Downloaded ' + name + ' (2x)');
         }).catch(function(err) {
@@ -4645,11 +5207,7 @@
             this.showInfo('No molecule to export');
             return;
         }
-        var svg = ImageExport.toPrintSVG(this.molecule, {
-            width: this.renderer.width || 500,
-            height: this.renderer.height || 400,
-            title: this.moleculeName || ''
-        });
+        var svg = this._imageSvg(true);
         var name = this._exportFilename('print.svg');
         ImageExport.downloadSVG(svg, name);
         this.showInfo('Downloaded ' + name + ' (print quality)');
@@ -4682,7 +5240,7 @@
      * Generate a filename based on molecule name or SMILES.
      */
     MolEditor.prototype._exportFilename = function(ext) {
-        var base = this.moleculeName || '';
+        var base = this.getMolName() || this.moleculeName || '';
         if (!base) {
             var smi = this.smiles();
             if (smi && smi.length <= 30) {
@@ -4693,6 +5251,407 @@
         }
         base = base.replace(/[^a-zA-Z0-9_\-]/g, '_').substring(0, 48);
         return base + '.' + ext;
+    };
+
+    // =========================================================================
+    // File tools: Open and Save
+    // Copyright (c) 2026 BioInception PVT LTD. Apache License 2.0.
+    //
+    // Open reads a local file through the same size / type checks and reader
+    // as drag-and-drop. Save writes with the existing writers and image
+    // export; every text file gets the provenance stamp (ExportStamp
+    // .stampText) and every SVG the image stamp (ExportStamp.stampSvg), as the
+    // command-line and workbench exports do. A format that cannot hold what
+    // is drawn is refused with the reason, never written approximately.
+    // =========================================================================
+
+    /** Read a File (from the picker or a drop) into the canvas. */
+    MolEditor.prototype._loadMolecularFile = function(file) {
+        var self = this;
+        return readMolecularTextFile(file, function(text) {
+            self.readGenericMolecularInput(text);
+            self.showInfo('Loaded: ' + file.name);
+        }, function(err) {
+            self.showInfo(err && err.message ? err.message : 'Could not read file');
+        });
+    };
+
+    MolEditor.prototype._openFilePicker = function() {
+        if (this._options && this._options.depict) return;
+        var self = this;
+        var input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.mol,.sdf,.rxn,.smi,.smiles,.txt';
+        input.setAttribute('aria-hidden', 'true');
+        input.style.display = 'none';
+        input.addEventListener('change', function() {
+            var file = input.files && input.files[0];
+            if (file) self._loadMolecularFile(file);
+            if (input.parentNode) input.parentNode.removeChild(input);
+        });
+        this._container.appendChild(input);
+        input.click();
+    };
+
+    /**
+     * The Save formats, in menu order. `available` says whether the current
+     * drawing can be written in that format; when it cannot, `reason` says
+     * why (shown in the menu and on click).
+     */
+    MolEditor.prototype.saveFormats = function() {
+        var mol = this.molecule;
+        var hasMc = !!(mol.multicentreBonds && mol.multicentreBonds().length);
+        var hasDefs = !!(mol.hasRgroupDefinitions && mol.hasRgroupDefinitions());
+        var list = [
+            { id: 'mol2000', label: 'MOL V2000', ext: 'mol' },
+            { id: 'mol3000', label: 'MOL V3000', ext: 'mol' }
+        ];
+        if (hasDefs) list.push({ id: 'rgfile', label: 'RGfile V2000', ext: 'mol' });
+        if (mol.reactionArrow) list.push({ id: 'rxn', label: 'RXN reaction', ext: 'rxn' });
+        list.push({ id: 'smiles', label: 'SMILES', ext: 'smi' },
+                  { id: 'svg', label: 'SVG image', ext: 'svg' },
+                  { id: 'png', label: 'PNG image', ext: 'png' });
+        list.forEach(function(f) {
+            f.available = true;
+            f.reason = '';
+            if (f.id === 'mol2000' && hasMc) {
+                f.available = false;
+                f.reason = 'MOL V2000 has no field for a position-variation bond; use MOL V3000';
+            }
+            if (hasDefs && (f.id === 'mol2000' || f.id === 'rxn' || f.id === 'smiles')) {
+                f.available = false;
+                f.reason = (f.id === 'smiles' ? 'SMILES' : f.id === 'rxn' ? 'A reaction file' : 'MOL V2000') +
+                    ' cannot hold R-group definitions; use MOL V3000 or RGfile';
+            }
+            if (f.id === 'rgfile' && hasMc) {
+                f.available = false;
+                f.reason = 'An RGfile (V2000) cannot hold a position-variation bond; use MOL V3000';
+            }
+        });
+        return list;
+    };
+
+    /**
+     * Build a text file for format 'mol2000' | 'mol3000' | 'rxn' | 'smiles' |
+     * 'svg'. Returns { text, filename, mime }. Throws an Error whose message
+     * explains why when the drawing cannot be written in that format.
+     */
+    MolEditor.prototype.buildSaveFile = function(format) {
+        var mol = this.molecule;
+        if (!mol || mol.isEmpty()) throw new Error('Nothing to save: the canvas is empty');
+        var fmt = null;
+        var formats = this.saveFormats();
+        for (var i = 0; i < formats.length; i++) if (formats[i].id === format) fmt = formats[i];
+        if (!fmt) {
+            if (format === 'rxn') throw new Error('RXN needs a reaction arrow in the drawing');
+            throw new Error('Unknown save format ' + format);
+        }
+        if (!fmt.available) throw new Error(fmt.reason);
+        var text, mime = 'chemical/x-mdl-molfile', stampAs = 'mol';
+        if (format === 'mol2000' || format === 'mol3000') {
+            if (typeof MolfileWriter === 'undefined') throw new Error('The MOL writer is not loaded');
+            text = MolfileWriter.write(mol, format === 'mol3000');
+        } else if (format === 'rgfile') {
+            if (typeof MolfileWriter === 'undefined') throw new Error('The MOL writer is not loaded');
+            text = MolfileWriter.writeRGfile(mol);
+        } else if (format === 'rxn') {
+            if (typeof MolfileWriter === 'undefined') throw new Error('The RXN writer is not loaded');
+            text = this.rxnFile(false);
+            mime = 'chemical/x-mdl-rxnfile';
+            stampAs = 'rxn';
+        } else if (format === 'smiles') {
+            if (typeof SmilesWriter === 'undefined') throw new Error('The SMILES writer is not loaded');
+            text = SmilesWriter.write(mol);
+            if (mol.name) text += ' ' + String(mol.name).replace(/[\r\n]+/g, ' ');
+            mime = 'chemical/x-daylight-smiles';
+            stampAs = 'smiles';
+        } else if (format === 'svg') {
+            if (typeof ImageExport === 'undefined') throw new Error('Image export is not loaded');
+            text = this._imageSvg(false);
+            return { text: text, filename: this._saveFilename('svg'), mime: 'image/svg+xml;charset=utf-8' };
+        } else {
+            throw new Error('Format ' + format + ' is not a text file');
+        }
+        if (!text) throw new Error('Could not write ' + fmt.label);
+        if (typeof ExportStamp !== 'undefined' && ExportStamp.stampText) {
+            try { text = ExportStamp.stampText(stampAs, text); } catch (e) { /* unstamped, as the workbench export */ }
+        }
+        return { text: text, filename: this._saveFilename(fmt.ext), mime: mime };
+    };
+
+    /** Save the drawing in one format: build it, then download it. */
+    MolEditor.prototype.saveAs = function(format) {
+        var self = this;
+        if (format === 'png') {
+            if (this.molecule.isEmpty()) { this.showInfo('Nothing to save: the canvas is empty'); return false; }
+            if (typeof ImageExport === 'undefined') { this.showInfo('Image export is not loaded'); return false; }
+            var opts = this._exportOptions();
+            opts.scale = 2;
+            var pngName = this._saveFilename('png');
+            this.showInfo('Exporting PNG...');
+            ImageExport.toPNG(this._displayMoleculeForExport(), opts).then(function(blob) {
+                ImageExport.downloadPNG(blob, pngName);
+                self.showInfo('Saved ' + pngName);
+            }).catch(function(err) {
+                self.showInfo('PNG export failed: ' + (err && err.message ? err.message : err));
+            });
+            return true;
+        }
+        var file;
+        try {
+            file = this.buildSaveFile(format);
+        } catch (err) {
+            this.showInfo(err && err.message ? err.message : String(err));
+            return false;
+        }
+        this._downloadText(file.text, file.filename, file.mime);
+        this.showInfo('Saved ' + file.filename);
+        return true;
+    };
+
+    MolEditor.prototype._downloadText = function(text, filename, mime) {
+        var blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function() {
+            if (a.parentNode) a.parentNode.removeChild(a);
+            URL.revokeObjectURL(url);
+        }, 100);
+    };
+
+    /** File name: the drawing's name when it has one, else the export name. */
+    MolEditor.prototype._saveFilename = function(ext) {
+        var name = (this.molecule && this.molecule.name) ? this.molecule.name : '';
+        // Without a name, a plain word: a file named after its mangled SMILES reads as noise.
+        if (!name) return (this.molecule && this.molecule.reactionArrow ? 'reaction' : 'molecule') + '.' + ext;
+        return name.replace(/[^a-zA-Z0-9_\-]/g, '_').substring(0, 48) + '.' + ext;
+    };
+
+    /**
+     * The molecule handed to image export. Image export draws atom symbols
+     * as they are, so a copy is drawn instead when the drawing has R-groups
+     * (labelled R1, R2, ...), attachment points (a bond to an AP1 / AP2
+     * label), position-variation bonds (a bond into the ring with no '*'
+     * label) or notes (each a free text label where it was placed). An
+     * ordinary drawing is passed through unchanged. The copy is a picture
+     * only; files are always written from the molecule itself.
+     */
+    MolEditor.prototype._displayMoleculeForExport = function() {
+        var mol = this.molecule;
+        var special = mol.atoms.some(function(a) { return a.symbol === 'R#' || a.attachPoint || a.rgroupMember; }) ||
+            (mol.multicentreBonds && mol.multicentreBonds().length > 0) ||
+            (mol.notes && mol.notes.length > 0);
+        if (!special) return mol;
+        var copy = mol.clone({ preserveIds: true });
+        // Notes: image export centres a label on its point, the canvas
+        // starts the note text there, so shift by half the text width.
+        var scale = (this.renderer && this.renderer.scale) || 1;
+        (mol.notes || []).forEach(function(n) {
+            if (!n.text) return;
+            copy.addAtom(n.text, n.x + (n.text.length * 12 * 0.55) / 2 / scale, n.y - 4 / scale);
+        });
+        copy.notes = [];
+        // R-group members: an "Rn =" label to the left of each member.
+        if (copy.hasRgroupDefinitions()) {
+            var defs = copy.rgroupDefinitions();
+            Object.keys(defs).forEach(function(n) {
+                defs[n].forEach(function(ids) {
+                    var minX = Infinity, sumY = 0;
+                    ids.forEach(function(id) { var at = copy.getAtom(id); if (at.x < minX) minX = at.x; sumY += at.y; });
+                    copy.addAtom('R' + n + ' =', minX - Molecule.BOND_LENGTH * 1.2, sumY / ids.length);
+                });
+            });
+            copy.atoms.forEach(function(at) { at.rgroupMember = 0; });
+        }
+        copy.syncMulticentreStars();
+        var stars = {};
+        copy.multicentreBonds().forEach(function(b) {
+            var st = copy.multicentreStar(b);
+            if (st) stars[st.id] = true;
+        });
+        var atoms = copy.atoms.slice();
+        for (var i = 0; i < atoms.length; i++) {
+            var a = atoms[i];
+            if (a.symbol === 'R#') a.symbol = Molecule.displaySymbol(a);
+            if (stars[a.id]) { a.symbol = 'C'; a.hydrogens = 0; }
+            if (a.attachPoint) {
+                var which = a.attachPoint === 3 ? [1, 2] : [a.attachPoint];
+                var angles = copy.freeAngles(a.id, which.length);
+                for (var k = 0; k < which.length; k++) {
+                    var ap = copy.addAtom('AP' + which[k],
+                        a.x + Math.cos(angles[k]) * Molecule.BOND_LENGTH * 0.8,
+                        a.y + Math.sin(angles[k]) * Molecule.BOND_LENGTH * 0.8);
+                    copy.addBond(a.id, ap.id, Molecule.BOND_SINGLE);
+                }
+                a.attachPoint = 0;
+            }
+        }
+        return copy;
+    };
+
+    MolEditor.prototype._showSaveMenu = function() {
+        var self = this;
+        this._injectPopupStyles();
+        var old = this._container.querySelector('#bime-save-menu');
+        if (old) { old.remove(); return; }
+        if (this.molecule.isEmpty()) { this.showInfo('Nothing to save: the canvas is empty'); return; }
+
+        var popup = document.createElement('div');
+        popup.id = 'bime-save-menu';
+        popup.className = 'bime-popup';
+        popup.setAttribute('role', 'menu');
+        popup.setAttribute('aria-label', 'Save as');
+        popup.style.minWidth = '220px';
+        var title = document.createElement('div');
+        title.className = 'bime-popup-title';
+        title.textContent = 'Save as';
+        popup.appendChild(title);
+
+        var close = function() {
+            if (popup.parentNode) popup.parentNode.removeChild(popup);
+            document.removeEventListener('mousedown', outside);
+            document.removeEventListener('keydown', esc);
+        };
+        var outside = function(e) { if (!popup.contains(e.target)) close(); };
+        var esc = function(e) { if (e.key === 'Escape') close(); };
+
+        this.saveFormats().forEach(function(f) {
+            var item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'bime-save-item';
+            item.setAttribute('role', 'menuitem');
+            item.setAttribute('data-format', f.id);
+            item.textContent = f.label + ' (.' + f.ext + ')';
+            item.style.cssText = 'display:block;width:100%;text-align:left;padding:5px 8px;border:1px solid transparent;border-radius:4px;background:none;cursor:pointer;font-family:inherit;font-size:12px;color:var(--color-text,#334155);';
+            if (!f.available) {
+                item.setAttribute('aria-disabled', 'true');
+                item.style.opacity = '0.5';
+                item.title = f.reason;
+                var why = document.createElement('div');
+                why.style.cssText = 'font-size:10px;color:var(--color-text-muted,#64748b);white-space:normal;';
+                why.textContent = f.reason;
+                item.appendChild(why);
+            }
+            item.addEventListener('click', function(e) {
+                e.stopPropagation();
+                if (!f.available) { self.showInfo(f.reason); return; }
+                close();
+                self.saveAs(f.id);
+            });
+            popup.appendChild(item);
+        });
+
+        this._container.appendChild(popup);
+        var btn = this._toolbarButtons && this._toolbarButtons.save;
+        var rect = btn && btn.getBoundingClientRect ? btn.getBoundingClientRect() : this._container.getBoundingClientRect();
+        positionPopupWithinViewport(popup, rect);
+        setTimeout(function() {
+            document.addEventListener('mousedown', outside);
+            document.addEventListener('keydown', esc);
+        }, 0);
+        var first = popup.querySelector('.bime-save-item');
+        if (first && first.focus) first.focus();
+    };
+
+    // =========================================================================
+    // Charge, notes
+    // =========================================================================
+
+    /**
+     * Raise (+1) or lower (-1) the formal charge of the given atoms, as one
+     * undo step. R-group atoms and position-variation centres are skipped.
+     * Shared by the Charge tools and the + / - keys.
+     */
+    MolEditor.prototype.adjustCharge = function(atoms, delta) {
+        var targets = (atoms || []).filter(function(a) {
+            return a && a.symbol !== 'R#' && a.symbol !== '*';
+        });
+        if (!targets.length) { this.showInfo('Charge applies to real atoms'); return 0; }
+        var step = delta > 0 ? 1 : -1;
+        // The CTfile charge range is -15..+15.
+        targets = targets.filter(function(a) { return Math.abs((a.charge || 0) + step) <= 15; });
+        if (!targets.length) { this.showInfo('Charge is already at the limit (\u00b115)'); return 0; }
+        this.saveHistory();
+        for (var i = 0; i < targets.length; i++) targets[i].charge = (targets[i].charge || 0) + step;
+        var changedCount = targets.length;
+        this.changed();
+        var one = targets[0];
+        var c = one.charge || 0;
+        this.showInfo(changedCount === 1
+            ? one.symbol + ' charge ' + (c > 0 ? '+' + c : (c < 0 ? '\u2212' + (-c) : '0'))
+            : 'Charge ' + (step > 0 ? 'raised' : 'lowered') + ' on ' + changedCount + ' atoms');
+        return changedCount;
+    };
+
+    /** + / - key: the selected atoms, else the hovered atom, else arm the tool. */
+    MolEditor.prototype._applyChargeShortcut = function(delta) {
+        var mol = this.molecule;
+        var targets = mol.atoms.filter(function(a) { return a.selected; });
+        if (!targets.length && this._hoverAtomId != null) {
+            var hov = mol.getAtom(this._hoverAtomId);
+            if (hov) targets.push(hov);
+        }
+        if (targets.length) return this.adjustCharge(targets, delta);
+        this._setTool(delta > 0 ? 'chargeplus' : 'chargeminus');
+        this.showInfo('Charge ' + (delta > 0 ? '+' : '\u2212') + ' tool: click an atom');
+        return 0;
+    };
+
+    /** Notes and the title are not structure: refresh without the edit rules. */
+    MolEditor.prototype.annotationsChanged = function() {
+        this.render();
+        this._updateCanvasDescription();
+        this._fireCallback('AfterStructureModified');
+    };
+
+    /**
+     * Edit a note's text in the status bar, or (note null) add a new note at
+     * pos. An empty text removes the note.
+     */
+    MolEditor.prototype.editNote = function(note, pos) {
+        var self = this;
+        var bar = this._statusBar;
+        if (!bar) return;
+        bar.innerHTML = '<div style="display:flex;align-items:center;gap:0.4rem;flex:1">' +
+            '<span style="font-size:9px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:var(--color-text-muted,#94a3b8);white-space:nowrap">Note</span>' +
+            '<input id="bime-note-input" type="text" maxlength="' + Molecule.MAX_NOTE_LENGTH + '" placeholder="Note text..." aria-label="Note text" ' +
+            'value="' + escapeHTML(note ? note.text : '') + '" ' +
+            'style="flex:1;padding:2px 6px;border:1px solid var(--color-border,#e2e8f0);border-radius:4px;font-size:12px;background:var(--color-bg,white);color:var(--color-text,#333)">' +
+            '<button id="bime-note-ok" style="padding:2px 8px;border:1px solid ' + BRAND_COLOR + ';border-radius:4px;background:' + BRAND_COLOR + ';color:white;font-size:11px;font-weight:600;cursor:pointer">Set</button>' +
+            (note ? '<button id="bime-note-del" style="padding:2px 8px;border:1px solid var(--color-border,#e2e8f0);border-radius:4px;background:none;color:#dc2626;font-size:11px;font-weight:600;cursor:pointer">Remove</button>' : '') +
+            '<button id="bime-note-close" style="padding:2px 6px;border:none;background:none;color:var(--color-text-muted,#64748b);cursor:pointer;font-size:13px" title="Close">&times;</button>' +
+            '</div>';
+        var input = bar.querySelector('#bime-note-input');
+        function finish() { self._resetStatusBar(); self._updateNameStatus(); }
+        function commit(text) {
+            text = String(text || '').trim();
+            if (note) {
+                if (text === note.text) { finish(); return; }
+                self.saveHistory();
+                if (text) note.text = text.replace(/[\r\n]+/g, ' ').substring(0, Molecule.MAX_NOTE_LENGTH);
+                else self.molecule.removeNote(note.id);
+            } else if (text && pos) {
+                self.saveHistory();
+                if (!self.molecule.addNote(pos.x, pos.y, text)) { finish(); self.showInfo('Too many notes'); return; }
+            }
+            finish();
+            self.annotationsChanged();
+        }
+        bar.querySelector('#bime-note-ok').addEventListener('click', function() { commit(input.value); });
+        var del = bar.querySelector('#bime-note-del');
+        if (del) del.addEventListener('click', function() { commit(''); });
+        bar.querySelector('#bime-note-close').addEventListener('click', finish);
+        input.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') commit(input.value);
+            if (e.key === 'Escape') finish();
+        });
+        if (input.focus) input.focus();
+        return input;
     };
 
     // =========================================================================
@@ -4955,6 +5914,7 @@
      */
     MolEditor.USER_LIBRARY_LIMIT = USER_LIBRARY_LIMIT;
     MolEditor.MAX_IMPORT_BYTES = MAX_IMPORT_BYTES;
+    MolEditor.stripProvenanceStamp = stripProvenanceStamp;
     MolEditor.validateImportFile = validateMolecularImportFile;
     MolEditor.readMolecularTextFile = readMolecularTextFile;
 
@@ -5437,76 +6397,32 @@
      */
     MolEditor.prototype._lookupCommonName = function(inputSmiles) {
         if (typeof COMMON_MOLECULES === 'undefined' || !COMMON_MOLECULES) return null;
-        if (!inputSmiles) return null;
+        if (!inputSmiles || inputSmiles.indexOf('>') !== -1 ||
+            typeof SmilesWriter === 'undefined' || typeof SmilesParser === 'undefined') return null;
 
-        // Build a cached canonical→name index on first call
-        if (!MolEditor._cmIndex) {
-            MolEditor._cmIndex = {};         // canonical SMILES → name
-            MolEditor._cmFpIndex = {};       // "formula|bonds" fingerprint → [name, ...]
-            if (typeof SmilesWriter !== 'undefined' && typeof SmilesParser !== 'undefined') {
-                for (var k = 0; k < COMMON_MOLECULES.length; k++) {
-                    var ent = COMMON_MOLECULES[k];
-                    try {
-                        var m = new Molecule();
-                        SmilesParser.parse(ent.smiles, m);
-                        var canon = SmilesWriter.write(m);
-                        MolEditor._cmIndex[canon] = ent.name;
-                        var fp = _molFingerprint(m);
-                        if (!MolEditor._cmFpIndex[fp]) MolEditor._cmFpIndex[fp] = [];
-                        MolEditor._cmFpIndex[fp].push({ name: ent.name, smiles: ent.smiles });
-                    } catch(e) { /* skip bad entries */ }
-                }
-            }
-        }
-
-        // Canonicalise the input
-        var canonInput = inputSmiles.trim();
-        var inputMol = null;
-        if (typeof SmilesWriter !== 'undefined' && typeof SmilesParser !== 'undefined') {
+        function key(smiles) {
             try {
-                inputMol = new Molecule();
-                SmilesParser.parse(canonInput, inputMol);
-                canonInput = SmilesWriter.write(inputMol);
-            } catch (e) { inputMol = null; }
+                var mol = SmilesParser.parse(smiles, null, { skipLayout: true });
+                if (mol && mol.atoms.length && !mol.parseErrors.length) return SmilesWriter.write(mol);
+            } catch (e) { /* Ignore unreadable library entries. */ }
+            return null;
         }
 
-        // Pass 1: exact canonical match
-        if (MolEditor._cmIndex[canonInput]) return MolEditor._cmIndex[canonInput];
-
-        // Pass 2: fingerprint match (formula + bond count) — handles Kekulé vs aromatic mismatch
-        if (inputMol) {
-            var fp2 = _molFingerprint(inputMol);
-            var candidates = MolEditor._cmFpIndex[fp2];
-            if (candidates && candidates.length === 1) return candidates[0].name;
-            // Multiple candidates: disambiguate by atom count
-            if (candidates && candidates.length > 1) {
-                for (var c = 0; c < candidates.length; c++) {
-                    try {
-                        var cm = new Molecule();
-                        SmilesParser.parse(candidates[c].smiles, cm);
-                        if (cm.atoms.length === inputMol.atoms.length) return candidates[c].name;
-                    } catch(e) { /* skip */ }
-                }
+        var query = key(inputSmiles);
+        if (!query) return null;
+        if (!MolEditor._cmIndex) {
+            var names = Object.create(null);
+            for (var k = 0; k < COMMON_MOLECULES.length; k++) {
+                var entry = COMMON_MOLECULES[k];
+                var canon = key(entry.smiles);
+                if (!canon) continue;
+                // Different names for the same key are ambiguous, not a guess.
+                names[canon] = canon in names && names[canon] !== entry.name ? null : entry.name;
             }
+            MolEditor._cmIndex = names;
         }
-
-        return null;
+        return MolEditor._cmIndex[query] || null;
     };
-
-    /** Compute a lightweight fingerprint string for a molecule: "formula|heavyBonds" */
-    function _molFingerprint(mol) {
-        var counts = {};
-        for (var i = 0; i < mol.atoms.length; i++) {
-            var sym = (mol.atoms[i] && (mol.atoms[i].symbol || mol.atoms[i].atom)) || 'C';
-            counts[sym] = (counts[sym] || 0) + 1;
-        }
-        var keys = Object.keys(counts).sort(function(a, b) {
-            var o = {'C': 0, 'H': 1};
-            return ((o[a] !== undefined ? o[a] : 2) - (o[b] !== undefined ? o[b] : 2)) || a.localeCompare(b);
-        });
-        var formula = keys.map(function(k){ return k + (counts[k] > 1 ? counts[k] : ''); }).join('');
-        return formula + '|' + mol.bonds.length;
-    }
 
     /**
      * No-op stub. Was previously a fire-and-forget call to NCI Cactus that
@@ -5575,9 +6491,15 @@
         var closeBtn = bar.querySelector('#bime-name-close');
 
         function doSet() {
-            self.molecule.name = input.value.trim();
-            self.renderer.showMolName = true;
+            var typed = input.value.trim().replace(/[\r\n]+/g, ' ');
+            if (typed !== (self.molecule.name || '')) self.saveHistory();
+            self.molecule.name = typed;
+            // A typed name belongs to the drawing: later edits keep it.
+            self.molecule.nameLocked = !!typed;
+            self.renderer.showMolName = !!typed;
             self.render();
+            self._updateCanvasDescription();
+            self._fireCallback('AfterStructureModified');
             doClose();
         }
 
@@ -5669,6 +6591,10 @@
                 { keys: ['Shift', 'C'], desc: 'Chlorine' },
                 { keys: ['Shift', 'B'], desc: 'Bromine' }
             ], note: 'With an atom hovered or selected, the letter changes that atom; otherwise it arms the atom tool.' },
+            { title: 'Charge', rows: [
+                { keys: ['+'], desc: 'Raise the charge of the hovered or selected atom' },
+                { keys: ['-'], desc: 'Lower the charge of the hovered or selected atom' }
+            ], note: 'With no atom hovered or selected, the key arms the Charge tool.' },
             { title: 'Edit', rows: [
                 { keys: ['Esc'], desc: 'Return to the Select tool' },
                 { keys: ['Del'], desc: 'Delete the selection or the atom/bond under the cursor' },
@@ -5839,6 +6765,16 @@
         var current = ToolbarPrefs.load() || ToolbarPrefs.snapshot(TOOLBAR_GROUPS, ATOM_BAR);
         // Working copy that gets mutated as the user toggles things.
         var draft = JSON.parse(JSON.stringify(current));
+        // Groups added since the preferences were saved are listed too (the
+        // toolbar already shows them at the end), so they can be hidden or
+        // moved like the rest.
+        for (var cg = 0; cg < TOOLBAR_GROUPS.length; cg++) {
+            var cgid = TOOLBAR_GROUPS[cg].id;
+            if (draft.groupOrder.indexOf(cgid) < 0) draft.groupOrder.push(cgid);
+            if (!draft.groups[cgid]) {
+                draft.groups[cgid] = { hidden: false, items: TOOLBAR_GROUPS[cg].items.map(function(it) { return it.id; }), hiddenItems: [] };
+            }
+        }
 
         // Build overlay backdrop.
         var overlay = document.createElement('div');
@@ -6218,6 +7154,7 @@
         }
         while (this._atomBar.firstChild) { this._atomBar.removeChild(this._atomBar.firstChild); }
         this._buildToolbar();
+        this._atomBarButtons = {};
         this._buildAtomBar();
         if (this._currentToolName) {
             // Re-highlight the active tool button if present in the new layout.

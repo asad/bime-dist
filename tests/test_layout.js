@@ -27,6 +27,7 @@ shim.loadAll();
 require(path.join(__dirname, '..', 'editor', 'Templates.js'));
 require(path.join(__dirname, '..', 'editor', 'SDGLayout.js'));
 require(path.join(__dirname, '..', 'editor', 'sdg', 'MacroCycleLayout.js'));
+require(path.join(__dirname, '..', 'editor', 'sdg', 'LayoutQuality.js'));
 require(path.join(__dirname, '..', 'editor', 'sdg', 'OverlapResolver.js'));
 require(path.join(__dirname, '..', 'editor', 'sdg', 'HydrogenPlacer.js'));
 require(path.join(__dirname, '..', 'editor', 'sdg', 'CorrectGeometricConfiguration.js'));

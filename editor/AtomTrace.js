@@ -1266,6 +1266,6 @@
         // this is distinct from the moiety-trace RESULT-format version
         // returned by deriveMoietyTrace() (frozen at 2.0.54 — that records
         // the data-format revision, not the release).
-        version: '3.0.3'
+        version: '3.0.4'
     };
 })(typeof window !== 'undefined' ? window : this);
