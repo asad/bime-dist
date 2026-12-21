@@ -279,7 +279,7 @@
         applyToAtomBar: applyToAtomBar,
         STORAGE_KEY: STORAGE_KEY,
         SCHEMA_VERSION: SCHEMA_VERSION,
-        version: '3.0.4'
+        version: '3.0.5'
     };
 
     if (typeof module !== 'undefined' && module.exports) {

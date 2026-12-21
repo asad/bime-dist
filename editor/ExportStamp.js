@@ -505,7 +505,7 @@
         _defaultSha384:    defaultSha384,
         _renderWatermark:  renderBimeWatermark,
         _xmlEscape:        xmlEscape,
-        version:       '3.0.4'
+        version:       '3.0.5'
     };
 
     if (typeof module !== 'undefined' && module.exports) {

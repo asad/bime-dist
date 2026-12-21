@@ -2236,7 +2236,12 @@
             var text = (e.clipboardData || window.clipboardData).getData('text');
             if (text && text.trim().length > 0 && text.trim().length < 10000) {
                 e.preventDefault();
-                self.readGenericMolecularInput(text.trim());
+                try {
+                    self.readGenericMolecularInput(text.trim());
+                } catch (err) {
+                    self.showInfo(err.message);
+                    return;
+                }
                 self.showInfo('Pasted: ' + text.trim().substring(0, 30) + (text.length > 30 ? '...' : ''));
             }
         };
@@ -2533,6 +2538,7 @@
         if (json.nameLocked) this.molecule.nameLocked = true;
         if (json.rgroupLogic) this.molecule.rgroupLogic = JSON.parse(JSON.stringify(json.rgroupLogic));
         if (json.reactionArrow) this.molecule.reactionArrow = json.reactionArrow;
+        if (json.rxnNamedAgents) this.molecule.rxnNamedAgents = json.rxnNamedAgents;
         // FIX: also restore reactionPlusSigns so undo/redo of reaction edits
         // doesn't drop the plus signs between components.
         if (json.reactionPlusSigns) this.molecule.reactionPlusSigns = json.reactionPlusSigns;
@@ -2645,15 +2651,14 @@
     };
 
     MolEditor.prototype._readGenericMolecularInputImpl = function(input) {
-        // Save history so the load is undoable via Ctrl+Z
-        this.saveHistory();
+        // The RXN reader saves history only after checking every participant.
+        var isRxn = /^\$RXN(?:[ \t]+V[23]000)?[ \t]*(?:[\r\n]|$)/.test(input);
+        if (!isRxn) this.saveHistory();
         // Invalidate any in-flight async name lookups
         this._nameRequestSeq = (this._nameRequestSeq || 0) + 1;
         // Only show name if the molecule already has one (e.g. from MOL file header)
         // Detect format
-        if (/^\$RXN(?:[ \t]+V[23]000)?[ \t]*(?:[\r\n]|$)/.test(input)) {
-            // RXN file
-            this.molecule.clear();
+        if (isRxn) {
             this._parseRxnFile(input);
         } else if (/^\$MDL/.test(input)) {
             // V2000 RGfile: root structure plus R-group member fragments.
@@ -2881,18 +2886,15 @@
     // =========================================================================
 
     /**
-     * Parse a MOL V2000 format string into a Molecule object.
+     * Parse a V2000 molfile into a Molecule object.
      * Reads the atom block (including atom-atom mapping column), bond block,
      * and M  CHG / M  ISO property lines.
      *
-     * @param {string} molText  The full MOL file text
+     * @param {string|string[]} molText  Molfile text or lines from an RXN component
      * @param {Molecule} mol    Target molecule to populate
      */
     MolEditor.prototype._parseMolV2000 = function(molText, mol) {
-        // FIX: accept classic Mac (\r), Unix (\n), and Windows (\r\n) line
-        // endings.  The previous /\r?\n/ split silently treated a \r-only
-        // file (rare but legal) as a single line and produced an empty mol.
-        var lines = molText.split(/\r\n|\r|\n/);
+        var lines = Array.isArray(molText) ? molText : molText.split(/\r\n|\r|\n/);
         if (lines.length < 4) return;
 
         // Header: line 0 = name, line 1 = program/timestamp stamp, line 2 = comment.
@@ -3113,34 +3115,32 @@
     // MOL V3000 Parser
     // =========================================================================
 
+    // Join continued V30 records before interpreting either MOL or RXN counts.
+    function joinV30Records(rawLines, start) {
+        var lines = rawLines.slice(0, start);
+        for (var i = start; i < rawLines.length; i++) {
+            var line = rawLines[i];
+            if (line.indexOf('M  V30 ') === 0) {
+                while (/-\s*$/.test(line) && i + 1 < rawLines.length) {
+                    line = line.replace(/-\s*$/, '') + rawLines[++i].replace(/^M  V30 /, '');
+                }
+            }
+            lines.push(line);
+        }
+        return lines;
+    }
+
     /**
-     * Parse a MOL V3000 format string into a Molecule object.
+     * Parse a V3000 molfile into a Molecule object.
      * Reads CTAB atom/bond blocks with optional properties (CHG, MASS, AAM).
      *
-     * @param {string} molText  The full MOL file text
+     * @param {string|string[]} molText  Molfile text or joined records from an RXN component
      * @param {Molecule} mol    Target molecule to populate
      */
     MolEditor.prototype._parseMolV3000 = function(molText, mol) {
         var v3Valence = {}; // atom id -> valence from VAL=
 
-        // FIX: accept classic Mac (\r) line endings as well as \n and \r\n.
-        var rawLines = molText.split(/\r\n|\r|\n/);
-
-        // FIX: V3000 supports line continuation with a trailing '-'.  Stitch
-        //      continuation fragments together so long atom/bond records (with
-        //      many keyword props) parse correctly.  Only V30 records use this.
-        var lines = [];
-        for (var li = 0; li < rawLines.length; li++) {
-            var ln = rawLines[li];
-            while (ln.indexOf('M  V30 ') === 0 && /-\s*$/.test(ln) && li + 1 < rawLines.length) {
-                ln = ln.replace(/-\s*$/, '');
-                var next = rawLines[li + 1] || '';
-                if (next.indexOf('M  V30 ') === 0) next = next.substring(7);
-                ln = ln + next;
-                li++;
-            }
-            lines.push(ln);
-        }
+        var lines = Array.isArray(molText) ? molText : joinV30Records(molText.split(/\r\n|\r|\n/), 4);
 
         // FIX: round-trip program (line 1) and comment (line 2) like V2000.
         mol.name    = (lines[0] || '').replace(/\s+$/, '');
@@ -3415,6 +3415,35 @@
     // RXN File Parser
     // =========================================================================
 
+    function rxnCount(field) {
+        return /^\s*\d+\s*$/.test(field) ? Number(field) : NaN;
+    }
+
+    function molEndIndex(lines) {
+        var i = lines.length - 1;
+        while (i >= 0 && !lines[i].trim()) i--;
+        return i >= 0 && /^M  END[ \t]*$/.test(lines[i]) ? i : -1;
+    }
+
+    // The three header lines are free text. Only the fourth line selects
+    // the format; for V3000 the actual counts are inside the CTAB.
+    function rxnComponentCounts(block) {
+        var line = block[3] || '';
+        var end = molEndIndex(block);
+        if (end < 4) return null;
+        if (!/^[\d \t]{6,}(?:V[23]000[ \t]*)?$/.test(line)) return null;
+        if (/V3000\s*$/.test(line)) {
+            if (block[4].trim() !== 'M  V30 BEGIN CTAB' || block[end - 1].trim() !== 'M  V30 END CTAB') return null;
+            var counts = /^M  V30 COUNTS\s+(\d+)\s+(\d+)(?:\s|$)/.exec(block[5]);
+            return counts && { v3000: true, atoms: Number(counts[1]), bonds: Number(counts[2]) };
+        }
+        var atoms = rxnCount(line.slice(0, 3)), bonds = rxnCount(line.slice(3, 6));
+        var firstProperty = 4 + atoms + bonds;
+        // A further coordinate or bond record means the counts understate the graph.
+        if (isNaN(firstProperty) || firstProperty > end || /^\s*[-+.\d]/.test(block[firstProperty])) return null;
+        return { v3000: false, atoms: atoms, bonds: bonds };
+    }
+
     /**
      * Parse a $RXN file into the molecule, setting up reaction arrow and
      * preserving atom-atom mapping numbers from the MOL blocks.
@@ -3433,9 +3462,8 @@
      *   $MOL
      *   [agent blocks, if any, come last]
      *
-     * The editor draws reactants and products. Agents (catalysts, solvents)
-     * have no place on its canvas, so they are not drawn; their names, when
-     * the blocks carry one, are written above the arrow.
+     * Agents are drawn over the arrow. A named agent with no atoms is
+     * displayed as text and keeps its own header for V2000 export.
      *
      * @param {string} rxnText  The full RXN file text
      */
@@ -3456,107 +3484,117 @@
                 break;
             }
         }
-        if (headerIdx < 0) return;
-
-        // RXN header lines after $RXN: name, program, comment, counts.
-        // FIX: preserve program (line 2) and comment (line 3) onto the
-        //      molecule so the metadata round-trips on save.
-        mol.name    = (lines[headerIdx + 1] || '').replace(/\s+$/, '');
-        mol.program = (lines[headerIdx + 2] || '').replace(/\s+$/, '');
-        mol.comment = (lines[headerIdx + 3] || '').replace(/\s+$/, '');
-
         var countsIdx = headerIdx + 4;
-        if (countsIdx >= lines.length) return;
-        var countsLine = lines[countsIdx].trim();
+        if (headerIdx < 0 || countsIdx >= lines.length) throw new Error('Incomplete RXN header');
+        if (rxnIsV3000) lines = joinV30Records(lines, countsIdx);
+        var countsLine = lines[countsIdx];
         var nReactants, nProducts, nAgents;
         if (rxnIsV3000) {
-            // FIX: V3000 RXN uses a free-format counts line that begins with
-            //      'M  V30 COUNTS nR nP [nA]' — fall back to whitespace split.
-            var m3 = countsLine.match(/COUNTS\s+(\d+)\s+(\d+)(?:\s+(\d+))?/);
-            if (m3) {
-                nReactants = parseInt(m3[1], 10) || 0;
-                nProducts  = parseInt(m3[2], 10) || 0;
-                nAgents    = parseInt(m3[3], 10) || 0;
-            } else {
-                // Try whitespace-separated counts on a bare line
-                var partsC = countsLine.split(/\s+/);
-                nReactants = parseInt(partsC[0], 10) || 0;
-                nProducts  = parseInt(partsC[1], 10) || 0;
-                nAgents    = parseInt(partsC[2], 10) || 0;
-            }
+            var m3 = /^(?:M\s+V30\s+COUNTS\s+)?(\d+)\s+(\d+)(?:\s+(\d+))?$/.exec(countsLine.trim());
+            if (!m3) throw new Error('Invalid RXN counts');
+            nReactants = Number(m3[1]);
+            nProducts = Number(m3[2]);
+            nAgents = Number(m3[3] || 0);
         } else {
-            // Read the counts from the untrimmed line: they are fixed-width.
-            var countsRaw = lines[countsIdx];
-            nReactants = parseInt(countsRaw.substring(0, 3).trim(), 10) || 0;
-            nProducts  = parseInt(countsRaw.substring(3, 6).trim(), 10) || 0;
-            nAgents    = parseInt(countsRaw.substring(6, 9).trim(), 10) || 0;
+            nReactants = rxnCount(countsLine.slice(0, 3));
+            nProducts = rxnCount(countsLine.slice(3, 6));
+            nAgents = rxnCount(countsLine.slice(6, 9).trim() || '0');
+            if (isNaN(nReactants + nProducts + nAgents)) throw new Error('Invalid RXN counts');
         }
 
-        // Extract $MOL blocks.  FIX: $MOL marker must start at column 0 to
-        //                       avoid matching the literal inside comments.
+        // Skip free-text header lines, even if one is literally "$MOL".
         var molBlocks = [];
         var blockStart = -1;
         for (var i = countsIdx + 1; i < lines.length; i++) {
-            if (lines[i].indexOf('$MOL') === 0) {
+            if (/^\$MOL[ \t]*$/.test(lines[i])) {
                 if (blockStart >= 0) {
-                    molBlocks.push(lines.slice(blockStart + 1, i).join('\n'));
+                    molBlocks.push(lines.slice(blockStart + 1, i));
                 }
                 blockStart = i;
+                i += 3;
             }
         }
         // Last block
         if (blockStart >= 0) {
-            molBlocks.push(lines.slice(blockStart + 1).join('\n'));
+            molBlocks.push(lines.slice(blockStart + 1));
         }
         // A V3000 RXN (as standard desktop editors write it) has no $MOL
         // blocks: each molecule is a CTAB inside a REACTANT, PRODUCT or AGENT
         // section. Wrap each CTAB as a V3000 molfile for the molfile reader.
         if (rxnIsV3000 && molBlocks.length === 0) {
-            var roles = { REACTANT: [], PRODUCT: [], AGENT: [] }, role = null, ctab = null;
+            if (molEndIndex(lines) <= countsIdx) throw new Error('Missing RXN V3000 terminator');
+            var roles = { REACTANT: [], PRODUCT: [], AGENT: [] }, sectionRole = null, ctab = null;
             for (var k = countsIdx + 1; k < lines.length; k++) {
                 var ln = lines[k];
                 if (ctab) {
                     ctab.push(ln);
-                    if (ln.indexOf('M  V30 END CTAB') === 0) { roles[role].push(ctab); ctab = null; }
+                    if (ln.indexOf('M  V30 END CTAB') === 0) { roles[sectionRole].push(ctab); ctab = null; }
                     continue;
                 }
                 var section = /^M  V30 (BEGIN|END) (REACTANT|PRODUCT|AGENT)\b/.exec(ln);
-                if (section) { role = section[1] === 'BEGIN' ? section[2] : null; continue; }
-                if (role && ln.indexOf('M  V30 BEGIN CTAB') === 0) ctab = [ln];
+                if (section) {
+                    var opening = section[1] === 'BEGIN';
+                    if (opening ? sectionRole : sectionRole !== section[2]) throw new Error('Invalid RXN V3000 role section');
+                    sectionRole = opening ? section[2] : null;
+                } else if (ln.indexOf('M  V30 BEGIN CTAB') === 0) {
+                    if (!sectionRole) throw new Error('RXN V3000 participant has no reaction role');
+                    ctab = [ln];
+                }
             }
             var asMolfile = function(c) {
-                return '\n  BIME\n\n  0  0  0     0  0            999 V3000\n' + c.join('\n') + '\nM  END';
+                return ['', '  BIME', '', '  0  0  0     0  0            999 V3000'].concat(c, 'M  END');
             };
+            if (ctab || sectionRole || roles.REACTANT.length !== nReactants || roles.PRODUCT.length !== nProducts ||
+                roles.AGENT.length !== nAgents) {
+                throw new Error('RXN V3000 participants do not match the reaction counts');
+            }
             molBlocks = roles.REACTANT.concat(roles.PRODUCT, roles.AGENT).map(asMolfile);
-            nReactants = roles.REACTANT.length;
-            nProducts = roles.PRODUCT.length;
-            nAgents = roles.AGENT.length;
         }
 
-        // Read each molecule, keeping its own drawing, then lay the scheme
-        // out: reactants, the arrow with the agents above it, products. An
-        // agent block with no atoms (a named solvent or catalyst) becomes the
-        // arrow's text.
-        var self = this;
-        var groups = { reactants: [], agents: [], products: [] };
-        var agentNames = [];
-        for (var mi = 0; mi < molBlocks.length && mi < nReactants + nProducts + nAgents; mi++) {
-            var tmpMol = new Molecule();
-            if (molBlocks[mi].indexOf('V3000') >= 0) {
-                this._parseMolV3000(molBlocks[mi], tmpMol);
-            } else {
-                this._parseMolV2000(molBlocks[mi], tmpMol);
-            }
-            var role = mi < nReactants ? 'reactants' : (mi < nReactants + nProducts ? 'products' : 'agents');
-            if (role === 'agents' && tmpMol.atoms.length === 0) {
-                if (tmpMol.name && tmpMol.name.trim()) agentNames.push(tmpMol.name.trim());
-                continue;
-            }
-            var first = mol.atoms.length;
-            self._copyMolInto(mol, tmpMol, 0, 0);
-            groups[role].push(mol.atoms.slice(first).map(function(a) { return a.id; }));
+        if (!molBlocks.length || molBlocks.length !== nReactants + nProducts + nAgents) {
+            throw new Error('RXN participants do not match the reaction counts');
         }
-        mol.packReaction(groups, { conditions: agentNames.join(', ') });
+        var components = [], namedAgents = [];
+        for (var mi = 0; mi < molBlocks.length; mi++) {
+            var role = mi < nReactants ? 'reactant' : (mi < nReactants + nProducts ? 'product' : 'agent');
+            var error = 'Invalid RXN ' + role + ' in component ' + (mi + 1);
+            var block = molBlocks[mi];
+            if (!rxnIsV3000 && /V3000\s*$/.test(block[3])) block = joinV30Records(block, 4);
+            var counts = rxnComponentCounts(block);
+            if (!counts) throw new Error(error);
+            var tmpMol = new Molecule();
+            if (counts.v3000) {
+                this._parseMolV3000(block, tmpMol);
+            } else {
+                this._parseMolV2000(block, tmpMol);
+            }
+            if (tmpMol.atoms.length !== counts.atoms || tmpMol.bonds.length !== counts.bonds ||
+                tmpMol.atoms.some(function(a) { return !isFinite(a.x) || !isFinite(a.y); })) {
+                throw new Error(error);
+            }
+            if (!counts.atoms) {
+                if (role !== 'agent' || counts.v3000 || !tmpMol.name.trim()) throw new Error(error);
+                namedAgents.push({ index: mi - nReactants - nProducts, name: tmpMol.name,
+                    program: tmpMol.program, comment: tmpMol.comment });
+            } else {
+                components.push({ role: role, mol: tmpMol });
+            }
+        }
+
+        // Replace the drawing only after every declared component has been read.
+        if (this.history) this.saveHistory();
+        mol.clear();
+        mol.name    = lines[headerIdx + 1].replace(/\s+$/, '');
+        mol.program = lines[headerIdx + 2].replace(/\s+$/, '');
+        mol.comment = lines[headerIdx + 3].replace(/\s+$/, '');
+        if (namedAgents.length) mol.rxnNamedAgents = namedAgents;
+        var groups = { reactants: [], agents: [], products: [] };
+        components.forEach(function(component) {
+            var first = mol.atoms.length;
+            this._copyMolInto(mol, component.mol, 0, 0);
+            groups[component.role + 's'].push(mol.atoms.slice(first).map(function(a) { return a.id; }));
+        }, this);
+        mol.packReaction(groups, { conditions: namedAgents.map(function(a) { return a.name.trim(); }).join(', ') });
     };
 
     /**
@@ -5269,7 +5307,12 @@
     MolEditor.prototype._loadMolecularFile = function(file) {
         var self = this;
         return readMolecularTextFile(file, function(text) {
-            self.readGenericMolecularInput(text);
+            try {
+                self.readGenericMolecularInput(text);
+            } catch (err) {
+                self.showInfo(err.message);
+                return;
+            }
             self.showInfo('Loaded: ' + file.name);
         }, function(err) {
             self.showInfo(err && err.message ? err.message : 'Could not read file');

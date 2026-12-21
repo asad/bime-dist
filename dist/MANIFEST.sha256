@@ -1,4 +1,4 @@
-# BIME v3.0.4 - built 2026-12-15 by tools/build.js
+# BIME v3.0.5 - built 2026-12-21 by tools/build.js
 # verify with: shasum -a 256 -c MANIFEST.sha256
-b8c7733af4d5ab84f70d0d26c4e1755ce97d17714660927b24863e6c12d61dbf  bime.js
-5dd7692378dae896e35e31fe9610e08316a6ab3d8dcb7ca52d13ba95c3035229  bime.min.js
+a78b79446c0ffc3b572e253e35d4c6302cbbbd7bed70423383ffdb0f489b03b3  bime.js
+3f273234b3179842cd8571d0debd577f5b0bb6b075a3c873c3edc8adda71380d  bime.min.js

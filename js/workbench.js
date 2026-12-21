@@ -317,18 +317,13 @@ function loadNamed(s, name) {
 }
 
 function doExport(f) {
-    if (!editor) return;
+    if (!editor || !document.getElementById('smiles-out')) return;
     cancelOutputUpdate();
-    var o = document.getElementById('smiles-out');
-    if (!o) return;
     _activeOutputFormat = f || 'smiles';
-    var text = outputTextFor(_activeOutputFormat);
-    if (_activeOutputFormat === 'rxn' && !text && editor.showInfo) {
+    setOutputTab(_activeOutputFormat === 'smiles' ? 'smiles' : 'mol', true);
+    if (_activeOutputFormat === 'rxn' && !editor.molecule.reactionArrow && editor.showInfo) {
         editor.showInfo('RXN export requires a reaction arrow.');
     }
-    o.value = text;
-    setOutputTab(f === 'smiles' ? 'smiles' : 'mol', true);
-    updateOutputPanels();
 }
 
 function copyOut() {
@@ -353,6 +348,9 @@ function outputTextFor(format) {
     if (!editor) return '';
     var layoutSensitive = format === 'mol' || format === 'mol3' || format === 'sdf' || format === 'rxn';
     var cacheKey = (layoutSensitive ? moleculePerfSignature : moleculeChemSignature)(editor.molecule);
+    if (format === 'rxn' && editor.molecule.rxnNamedAgents) {
+        cacheKey += '|' + JSON.stringify(editor.molecule.rxnNamedAgents);
+    }
     if (_outputTextCacheKey !== cacheKey) {
         _outputTextCacheKey = cacheKey;
         _outputTextCache = {};
@@ -374,7 +372,8 @@ function outputTextFor(format) {
             value = editor.smiles();
         }
     } catch (e) {
-        value = '';
+        if (format === 'rxn' && editor.showInfo) editor.showInfo(e.message);
+        return '';
     }
     _outputTextCache[format] = value || '';
     return _outputTextCache[format];
@@ -5916,7 +5915,7 @@ function moleculePerfSignature(mol) {
         var a = mol.atoms[i];
         parts.push(a.id, a.symbol, a.charge || 0, a.isotope || 0,
             a.hydrogens === undefined ? '' : a.hydrogens,
-            a.aromatic ? 1 : 0,
+            a.aromatic ? 1 : 0, a.mapNumber || 0,
             Math.round((a.x || 0) * 100),
             Math.round((a.y || 0) * 100));
     }
@@ -7924,15 +7923,21 @@ function waitForBuiltInLibraryAndSearch(attempt) {
     });
 }
 
+function importMolecularText(text) {
+    try {
+        load(text);
+    } catch (err) {
+        if (editor && editor.showInfo) editor.showInfo(err.message);
+    }
+}
+
 /* ---- SMILES input + Load button ---- */
 function loadFromSmilesInput() {
     var inp = document.getElementById('smiles-input');
     if (!inp) return;
     var v = inp.value.trim();
     if (!v || !editor) return;
-    editor.readGenericMolecularInput(v);
-    queueOutputUpdate();
-    scheduleWorkbenchUpdate();
+    importMolecularText(v);
 }
 
 /* ---- Paste from Clipboard ---- */
@@ -7945,9 +7950,7 @@ function pasteFromClipboard() {
     navigator.clipboard.readText().then(function(text) {
         var t = (text || '').trim();
         if (!t) return;
-        editor.readGenericMolecularInput(t);
-        queueOutputUpdate();
-        scheduleWorkbenchUpdate();
+        importMolecularText(t);
     }).catch(function() {
         if (editor.showInfo) editor.showInfo('Clipboard read failed');
     });
@@ -7961,11 +7964,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function handleFile(file) {
         if (!file || !editor) return;
-        readWorkbenchMolecularTextFile(file, function(text) {
-            editor.readGenericMolecularInput(text);
-            queueOutputUpdate();
-            scheduleWorkbenchUpdate();
-        }, function(err) {
+        readWorkbenchMolecularTextFile(file, importMolecularText, function(err) {
             if (editor.showInfo) {
                 editor.showInfo(err && err.message ? err.message : 'Could not read file');
             }

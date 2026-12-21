@@ -124,6 +124,10 @@
         return aromatic ? atom.hydrogens : null;
     }
 
+    function v2000Counts(atoms, bonds) {
+        return pad(atoms, 3) + pad(bonds, 3) + '  0  0  0  0  0  0  0  0999 V2000';
+    }
+
     function writeV2000(mol) {
         var lines = [];
 
@@ -146,9 +150,7 @@
         lines.push(truncate(mol.comment || '', 80));
 
         // Counts line
-        var nAtoms = mol.atoms.length;
-        var nBonds = mol.bonds.length;
-        lines.push(pad(nAtoms, 3) + pad(nBonds, 3) + '  0  0  0  0  0  0  0  0999 V2000');
+        lines.push(v2000Counts(mol.atoms.length, mol.bonds.length));
 
         // Atom block
         var atomIdxMap = {};
@@ -460,10 +462,21 @@
         if (mol.hasRgroupDefinitions && mol.hasRgroupDefinitions()) {
             throw new Error('RXN export cannot hold R-group definitions; save the drawing as MOL V3000 or RGfile.');
         }
-        // A position-variation (Markush) bond has only a V3000 form, so such
-        // a reaction is written as a V3000 RXN.
         var sides = splitReactionComponents(mol);
-        var useV3000 = !!v3000 || hasLargeAtomMap(mol) || !canWriteV2000(mol);
+        var namedAgents = mol.rxnNamedAgents || [];
+        var agentCount = sides.agents.length + namedAgents.length;
+        function oversized(component) {
+            return component.mol.atoms.length > 999 || component.mol.bonds.length > 999;
+        }
+        var needsV3000 = hasLargeAtomMap(mol) || !canWriteV2000(mol) ||
+            sides.reactants.length > 999 || sides.products.length > 999 || agentCount > 999 ||
+            sides.reactants.some(oversized) || sides.products.some(oversized) || sides.agents.some(oversized);
+        var useV3000 = !!v3000 || needsV3000;
+        if (useV3000 && namedAgents.length) {
+            throw new Error('RXN V3000 cannot preserve named agents without atoms. ' + (needsV3000
+                ? 'This reaction requires V3000. Replace the named agents with structures in the source file and reopen it.'
+                : 'Save as RXN V2000 instead.'));
+        }
         var lines = [
             useV3000 ? '$RXN V3000' : '$RXN',
             truncate(mol.name || '', 80),
@@ -472,9 +485,9 @@
             // Agents follow reactants and products; a reaction without them
             // keeps the two-count line that older readers expect.
             useV3000
-                ? 'M  V30 COUNTS ' + sides.reactants.length + ' ' + sides.products.length + ' ' + sides.agents.length
+                ? 'M  V30 COUNTS ' + sides.reactants.length + ' ' + sides.products.length + ' ' + agentCount
                 : pad(sides.reactants.length, 3) + pad(sides.products.length, 3) +
-                  (sides.agents.length ? pad(sides.agents.length, 3) : '')
+                  (agentCount ? pad(agentCount, 3) : '')
         ];
         if (useV3000) {
             // A V3000 RXN holds each molecule as a CTAB block inside its role
@@ -490,9 +503,19 @@
             lines.push('M  END');
             return lines.join('\n');
         }
+        // Only stored headers are participants; free text on the arrow is not.
+        namedAgents.forEach(function(agent) {
+            sides.agents.splice(agent.index, 0, { header: agent });
+        });
         sides.reactants.concat(sides.products, sides.agents).forEach(function(component) {
             lines.push('$MOL');
-            lines.push(write(component.mol, false));
+            var header = component.header;
+            if (header) {
+                lines.push(truncate(header.name, 80), truncate(header.program, 80), truncate(header.comment, 80),
+                    v2000Counts(0, 0), 'M  END');
+            } else {
+                lines.push(writeV2000(component.mol));
+            }
         });
         return lines.join('\n');
     }

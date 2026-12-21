@@ -86,10 +86,10 @@ shasum -a 256 -c MANIFEST.sha256
 
 ```bash
 ./bin/bime version
-# bime 3.0.4
-# RDT.version         3.0.4
-# AtomTrace.version   3.0.4
-# ToolbarPrefs.version 3.0.4
+# bime 3.0.5
+# RDT.version         3.0.5
+# AtomTrace.version   3.0.5
+# ToolbarPrefs.version 3.0.5
 ```
 
 All four lines report the current BIME release and move in lockstep on
@@ -417,6 +417,11 @@ straight from the textarea, or download via the Export buttons:
 - **PDF** — vector PDF via in-browser PDF generation.
 - **MOL / SDF / RXN** — MDL formats.
 - **SMILES / SMARTS** — text formats.
+
+Use **RXN V2000** to keep agents recorded by name alone, such as Water.
+The editor shows these names on the reaction arrow. Editing the arrow
+text does not rename the agents or create new ones. If a reaction needs
+V3000, replace the names with structures in the source file and reopen it.
 
 ### Publication-quality figures *(v2.4.11)*
 

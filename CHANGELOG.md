@@ -4,6 +4,14 @@ Notable changes per release. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.5] — 2026-12-21
+
+### Fixed
+
+- RXN import reads each component's format from its counts line. A title or comment mentioning V3000 no longer hides a V2000 reactant or product.
+- Saving a V2000 reaction keeps solvents and catalysts recorded by name alone. The editor warns when V3000 cannot retain them.
+- The Workbench refreshes RXN output after atom map edits and reports incomplete reactions without replacing the drawing.
+
 ## [3.0.4] — 2026-12-15
 
 ### Fixed

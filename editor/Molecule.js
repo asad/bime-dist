@@ -180,6 +180,7 @@
         this.comment = '';             // line 3 of MOL header (free-text comment) / SDF > <COMMENT>
         this.data = null;              // optional molecule-level metadata
         this.reactionArrow = null;    // { x1, y1, x2, y2 }
+        this.rxnNamedAgents = null;   // Headers of atomless RXN agents, independent of the arrow label
         this.reactionPlusSigns = null; // FIX: initialize property read by getBounds() to avoid undefined access
         // v2.0.29: Mechanism curly-arrow annotations — curly electron-flow
         // arrows. Each entry: { id, style: 'pair'|'single',
@@ -1059,6 +1060,7 @@
         this._bondMap = {};
         this._adjacency = {};
         this.reactionArrow = null;
+        this.rxnNamedAgents = null;
         this.reactionPlusSigns = null; // FIX: clear plus signs to avoid stale data after reset
         this.curlyArrows = [];         // v2.0.29: also clear mechanism arrows on reset
         this.notes = [];
@@ -1070,6 +1072,12 @@
         return this.atoms.length === 0;
     };
 
+    function copyNamedAgents(agents) {
+        return agents && agents.map(function(agent) {
+            return { index: agent.index, name: agent.name, program: agent.program, comment: agent.comment };
+        });
+    }
+
     Molecule.prototype.clone = function(options) {
         // Display copies share the source drawing's atom and bond overlay keys.
         var keepIds = options && options.preserveIds === true;
@@ -1078,6 +1086,7 @@
         mol.program = this.program; // FIX: clone preserves MOL header program/comment
         mol.comment = this.comment;
         mol.data = this.data;
+        mol.rxnNamedAgents = copyNamedAgents(this.rxnNamedAgents);
         mol.nameLocked = !!this.nameLocked;
         mol.rgroupLogic = JSON.parse(JSON.stringify(this.rgroupLogic || {}));
         mol.notes = (this.notes || []).map(function(n) { return { id: n.id, x: n.x, y: n.y, text: n.text }; });
@@ -1808,6 +1817,7 @@
                 return out;
             }),
             reactionArrow: this.reactionArrow,
+            rxnNamedAgents: copyNamedAgents(this.rxnNamedAgents),
             // FIX: include plus signs so undo/redo round-trips reactions correctly
             reactionPlusSigns: this.reactionPlusSigns
                 ? this.reactionPlusSigns.map(function(p) { return { x: p.x, y: p.y }; })

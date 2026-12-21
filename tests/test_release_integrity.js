@@ -248,6 +248,25 @@ test('SDF metadata strips record delimiters and normalises field newlines', func
     assert.ok(sdf.indexOf('> <COMMENT>\nC D\n') >= 0);
 });
 
+test('RXN keeps mapped structures and solvents named in V2000 headers', function() {
+    var mol = SmilesParser.parse('[CH3:1][OH:2]>>[CH2:1]=[O:2]');
+    var lines = MolfileWriter.writeRXN(mol).split('\n');
+    lines[4] = '  1  1  1';
+    lines[lines.indexOf('$MOL') + 3] = 'Converted from V3000';
+    lines.push('$MOL', 'Water', '', 'Solvent', '  0  0  0  0  0  0  0  0  0  0999 V2000', 'M  END');
+    var editor = Object.create(MolEditor.prototype);
+    editor.molecule = new Molecule();
+    editor._parseRxnFile(lines.join('\r\n'));
+    var saved = editor.rxnFile();
+    assert.ok(saved.includes('\nWater\n\nSolvent\n'));
+    editor._parseRxnFile(saved);
+    assert.strictEqual(editor.molecule.reactionArrow.conditions, 'Water');
+    assert.strictEqual(editor.smiles(), SmilesWriter.write(mol));
+    assert.throws(function() { editor.rxnFile(true); }, /V3000/);
+    assert.throws(function() { editor._parseRxnFile(lines.slice(0, -1).join('\n')); }, /RXN/);
+    assert.strictEqual(editor.smiles(), SmilesWriter.write(mol));
+});
+
 test('live renderer honours depiction-only wedge and dash stereo', function() {
     var mol = new Molecule();
     var substituent = mol.addAtom('Cl', 30, 0);

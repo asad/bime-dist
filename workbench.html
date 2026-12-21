@@ -13,11 +13,11 @@
     <link rel="icon" href="favicon.svg" type="image/svg+xml">
     <!-- v1.8.21 perf: preload the bundle so it starts downloading before
          the parser reaches the <script> tag at the bottom of <body>. -->
-    <link rel="preload" as="script" href="dist/bime.min.js?v=3.0.4"
-          integrity="sha384-Vk5OYQf0QBMtkkWpUEftrI0oWPRER5r1sfkjR4aoquv14NdNigXQBimQfvHvDS+l"
+    <link rel="preload" as="script" href="dist/bime.min.js?v=3.0.5"
+          integrity="sha384-Vq8nEhBViwOSbEI2smoCJFWdPjzSKU6ulmLmrKBUAuSb5pi/+PL70KP13BLzgM1s"
           crossorigin="anonymous">
-    <link rel="stylesheet" href="css/style.css?v=3.0.4">
-    <link rel="stylesheet" href="css/workbench.css?v=3.0.4">
+    <link rel="stylesheet" href="css/style.css?v=3.0.5">
+    <link rel="stylesheet" href="css/workbench.css?v=3.0.5">
 </head>
 <body>
 
@@ -796,17 +796,17 @@
     </div>
 </div>
 
-<script src="js/nav.js?v=3.0.4"></script>
+<script src="js/nav.js?v=3.0.5"></script>
 <!-- v1.8.5: Single bundled file replaces the individual editor/*.js script
      tags with one cacheable request and a smaller minified payload.
      Bundle SHA-384 integrity is verified by the browser; tampered bundles
      are refused. Behaviour is byte-equivalent to the source-file load order
      (verified by the bundle regression suite on every release). -->
-<script src="dist/bime.min.js?v=3.0.4"
-        integrity="sha384-Vk5OYQf0QBMtkkWpUEftrI0oWPRER5r1sfkjR4aoquv14NdNigXQBimQfvHvDS+l"
+<script src="dist/bime.min.js?v=3.0.5"
+        integrity="sha384-Vq8nEhBViwOSbEI2smoCJFWdPjzSKU6ulmLmrKBUAuSb5pi/+PL70KP13BLzgM1s"
         crossorigin="anonymous"></script>
 <!-- The built-in library is requested lazily from js/workbench.js only when
      search opens or runs, so the editor canvas stays first-paint critical. -->
-<script src="js/workbench.js?v=3.0.4"></script>
+<script src="js/workbench.js?v=3.0.5"></script>
 </body>
 </html>

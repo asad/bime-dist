@@ -95,10 +95,10 @@ Print the bundle and module versions (all move in lockstep per release).
 
 ```bash
 $ bime version
-bime 3.0.4
-RDT.version         3.0.4
-AtomTrace.version   3.0.4
-ToolbarPrefs.version 3.0.4
+bime 3.0.5
+RDT.version         3.0.5
+AtomTrace.version   3.0.5
+ToolbarPrefs.version 3.0.5
 ```
 
 ### `parse`

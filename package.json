@@ -1,6 +1,6 @@
 {
   "name": "bime-dist",
-  "version": "3.0.4",
+  "version": "3.0.5",
   "description": "BIME — BioInception Molecular Editor. Browser-based 2D molecule editor for SMILES, SMARTS, and reactions, with a headless Node CLI (atom-atom mapping, MCS, SVG/MOL/SDF export).",
   "main": "tools/bime-cli.js",
   "bin": {

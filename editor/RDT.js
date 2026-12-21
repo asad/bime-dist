@@ -2922,7 +2922,7 @@
         _enrichComponentPairsWithRescue: enrichComponentPairsWithRescue,
         // v2.0.14: reaction-class detector (exported for tests).
         _detectReactionClass: detectReactionClass,
-        version: '3.0.4'
+        version: '3.0.5'
     };
 
     global.RDT = RDT;

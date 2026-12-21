@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'">
 <title>BIME — User Guide</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="css/style.css?v=3.0.4">
+<link rel="stylesheet" href="css/style.css?v=3.0.5">
 <style>
 .ug-layout { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 2rem; padding: 1.5rem 1rem 4rem; }
 .ug-content { min-width: 0; }
@@ -104,10 +104,10 @@ cd bime-dist-main</code></pre>
 shasum -a 256 -c MANIFEST.sha256</code></pre>
 <h3 id="run-bime-from-the-command-line">Run BIME from the command line</h3>
 <pre class="ug-code"><code>./bin/bime version
-# bime 3.0.4
-# RDT.version         3.0.4
-# AtomTrace.version   3.0.4
-# ToolbarPrefs.version 3.0.4</code></pre>
+# bime 3.0.5
+# RDT.version         3.0.5
+# AtomTrace.version   3.0.5
+# ToolbarPrefs.version 3.0.5</code></pre>
 <p>All four lines report the current BIME release and move in lockstep on every version — <code>RDT</code>, <code>AtomTrace</code>, and <code>ToolbarPrefs</code> are the engine modules surfaced for provenance. The CLI uses pure Node built-ins (no <code>npm install</code> step). Tested on Node 18+.</p>
 <blockquote>If <code>./bin/bime</code> is not executable, run <code>chmod +x bin/bime</code>.</blockquote>
 <h3 id="requirements">Requirements</h3>
@@ -439,6 +439,7 @@ editor.clearColorOverrides();              // back to default</code></pre>
 <li><strong>MOL / SDF / RXN</strong> — MDL formats.</li>
 <li><strong>SMILES / SMARTS</strong> — text formats.</li>
 </ul>
+<p>Use <strong>RXN V2000</strong> to keep agents recorded by name alone, such as Water. The editor shows these names on the reaction arrow. Editing the arrow text does not rename the agents or create new ones. If a reaction needs V3000, replace the names with structures in the source file and reopen it.</p>
 <h3 id="publication-quality-figures-v2411">Publication-quality figures <em>(v2.4.11)</em></h3>
 <p>For journal figures and slides, the <strong>Export Presets</strong> panel (in the <strong>Import / Export</strong> drawer) carries three one-click presets:</p>
 <ul>
@@ -801,7 +802,7 @@ done &lt; reactions.csv &gt; aam.jsonl</code></pre>
 </ul></nav>
 </main>
 <footer style="text-align:center;color:#64748b;font-size:0.78rem;padding:1rem 0 3rem">
-BIME v3.0.4 — © 2026 BioInception PVT LTD / Syed Asad Rahman — Apache-2.0 — <a href="https://github.com/asad/bime-dist">github.com/asad/bime-dist</a>
+BIME v3.0.5 — © 2026 BioInception PVT LTD / Syed Asad Rahman — Apache-2.0 — <a href="https://github.com/asad/bime-dist">github.com/asad/bime-dist</a>
 </footer>
 </body>
 </html>
